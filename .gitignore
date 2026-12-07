@@ -1,0 +1,6 @@
+# Build & distribution artifacts (upload Wave.dmg to GitHub Releases instead)
+build/
+dist/
+
+# macOS metadata
+.DS_Store

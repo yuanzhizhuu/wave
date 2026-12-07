@@ -1,0 +1,27 @@
+"menu.quit" = "退出 Wave";
+
+"status.not_found" = "未找到";
+
+"settings.launch_at_login" = "开机自动启动";
+"settings.launch_at_login_error" = "请先将 Wave.app 拖入「应用程序」文件夹后再开启（%@）。";
+"settings.refresh_interval" = "刷新间隔";
+
+"interval.0_5s" = "0.5 秒";
+"interval.1s" = "1 秒";
+"interval.2s" = "2 秒";
+"interval.3s" = "3 秒";
+
+"settings.speed_unit" = "网速单位";
+"unit.bytes" = "字节 (KB/s, MB/s)";
+"unit.bits" = "比特 (Kbps, Mbps)";
+
+"settings.arrow_style" = "箭头样式";
+"arrow.classic" = "箭头 (↑↓)";
+"arrow.triangle" = "三角 (▲▼)";
+
+"settings.monitor_scope" = "监控范围";
+"settings.interface_auto" = "自动（所有物理网卡）";
+"settings.interface_auto_short" = "自动";
+
+"alert.launch_at_login_title" = "无法更改开机自动启动";
+"alert.ok" = "好";

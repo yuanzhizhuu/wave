@@ -1,0 +1,27 @@
+"menu.quit" = "Quit Wave";
+
+"status.not_found" = "Not Found";
+
+"settings.launch_at_login" = "Launch at Login";
+"settings.launch_at_login_error" = "Move Wave.app to the Applications folder first (%@).";
+"settings.refresh_interval" = "Refresh Interval";
+
+"interval.0_5s" = "0.5 s";
+"interval.1s" = "1 s";
+"interval.2s" = "2 s";
+"interval.3s" = "3 s";
+
+"settings.speed_unit" = "Speed Unit";
+"unit.bytes" = "Bytes (KB/s, MB/s)";
+"unit.bits" = "Bits (Kbps, Mbps)";
+
+"settings.arrow_style" = "Arrow Style";
+"arrow.classic" = "Arrow (↑↓)";
+"arrow.triangle" = "Triangle (▲▼)";
+
+"settings.monitor_scope" = "Interface";
+"settings.interface_auto" = "Automatic (All Physical)";
+"settings.interface_auto_short" = "Auto";
+
+"alert.launch_at_login_title" = "Unable to Update Launch at Login";
+"alert.ok" = "OK";
