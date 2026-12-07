@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" height="96" alt="Wave 应用图标" />
+
 # Wave
 
 [English](README.md) | **简体中文**
@@ -8,6 +12,8 @@
 [![Size ~187 KB](https://img.shields.io/badge/体积-~187%20KB-34C759?style=flat-square)](#特色)
 
 一款极简、原生的 macOS 菜单栏实时网速监控工具——小巧省电、无冗余界面，开代理、VPN 或分流时依然准确不翻倍。
+
+</div>
 
 ---
 

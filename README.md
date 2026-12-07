@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" height="96" alt="Wave App Icon" />
+
 # Wave
 
 **English** | [简体中文](README_ZH.md)
@@ -8,6 +12,8 @@
 [![Size ~187 KB](https://img.shields.io/badge/Binary-~187%20KB-34C759?style=flat-square)](#features)
 
 A minimal, native macOS menu bar network speed monitor — lightweight, clean, and accurate even when using VPNs, proxies, or split-tunneling.
+
+</div>
 
 ---
 
