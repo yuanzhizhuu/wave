@@ -26,15 +26,18 @@ enum SpeedFormatter {
         }
     }
 
+    /// Sub-512 B/s (0.5 KB/s) background chatter (ARP, keep-alive, mDNS) is treated as idle in both unit modes.
+    static let noiseFloorBytesPerSec: Double = 512.0
+
     /// Formats bytes per second into compact menu bar strings using pure Swift integer math.
-    /// Guaranteed <= 9 characters across 0 B/s ... 999 GB/s so menu bar text never clips.
+    /// Guaranteed <= 9 characters across 0 KB/s ... 999 GB/s so menu bar text never clips.
     static func formatRate(_ bytesPerSec: Double, mode: SpeedUnitMode = .bytes) -> String {
+        if bytesPerSec < noiseFloorBytesPerSec {
+            return mode == .bytes ? "0 KB/s" : "0 Kbps"
+        }
+
         switch mode {
         case .bytes:
-            if bytesPerSec < 1.0 {
-                return "0 KB/s"
-            }
-
             let kb = 1024.0
             let mb = kb * 1024.0
             let gb = mb * 1024.0
@@ -51,17 +54,11 @@ enum SpeedFormatter {
 
         case .bits:
             let bitsPerSec = bytesPerSec * 8.0
-            if bitsPerSec < 1.0 {
-                return "0 Kbps"
-            }
-
             let kb = 1000.0
             let mb = kb * 1000.0
             let gb = mb * 1000.0
 
-            if bitsPerSec < 999.5 {
-                return "\(format0(bitsPerSec)) bps"
-            } else if bitsPerSec < 999.5 * kb {
+            if bitsPerSec < 999.5 * kb {
                 return "\(formatCompact(bitsPerSec / kb, allowTwoDecimals: false)) Kbps"
             } else if bitsPerSec < 999.5 * mb {
                 return "\(formatCompact(bitsPerSec / mb, allowTwoDecimals: true)) Mbps"

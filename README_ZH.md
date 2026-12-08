@@ -55,7 +55,7 @@
 <details>
 <summary>实现细节</summary>
 
-- **流量统计**：通过 `sysctl` 读取 64 位内核计数器（`NET_RT_IFLIST2` / `if_data64`）并复用缓冲区，排除 `utun*`、`lo*`、`bridge*`、`awdl*` 等虚拟网卡。
+- **流量统计**：通过 `sysctl` 读取 64 位内核计数器（`NET_RT_IFLIST2` / `if_data64`）并复用缓冲区，排除 `utun*`、`lo*`、`bridge*`、`awdl*` 等虚拟网卡，并过滤 512 B/s 以下的后台底噪。
 - **调度与功耗**：串行 `.utility` QoS 队列、`DispatchSourceTimer` 定时器合并、`NWPathMonitor` 监听网卡变化、`NSWorkspace` 监听息屏与唤醒。
 - **开机自启**：基于 `SMAppService.mainApp`。
 

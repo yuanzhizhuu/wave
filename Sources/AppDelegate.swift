@@ -426,7 +426,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.unitMode = newMode
-            self.lastRenderedSnapshot = nil
             self.rerenderLastRatesOnMonitorQueue()
         }
     }
@@ -440,7 +439,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.arrowStyle = newStyle
-            self.lastRenderedSnapshot = nil
             self.rerenderLastRatesOnMonitorQueue()
         }
     }

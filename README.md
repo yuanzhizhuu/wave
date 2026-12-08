@@ -55,7 +55,7 @@ Requires macOS Command Line Tools (`swiftc`, `codesign`, `hdiutil`).
 <details>
 <summary>Technical details</summary>
 
-- **Counters**: 64-bit kernel counters via `sysctl` (`NET_RT_IFLIST2` / `if_data64`) with a reusable buffer; virtual interfaces (`utun*`, `lo*`, `bridge*`, `awdl*`) are excluded.
+- **Counters**: 64-bit kernel counters via `sysctl` (`NET_RT_IFLIST2` / `if_data64`) with a reusable buffer; excludes virtual interfaces (`utun*`, `lo*`, `bridge*`, `awdl*`) and filters sub-512 B/s background chatter.
 - **Scheduling**: Serial `.utility` QoS `DispatchQueue`, `DispatchSourceTimer` with coalescing leeway, `NWPathMonitor` for interface changes, and `NSWorkspace` sleep/wake notifications.
 - **Launch at Login**: `SMAppService.mainApp`.
 
