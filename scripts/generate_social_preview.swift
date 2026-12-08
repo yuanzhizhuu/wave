@@ -33,27 +33,38 @@ func drawWaveWidget(
     ctx.scaleBy(x: scale, y: scale)
 
     let itemWidth: CGFloat = 62
-    let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
     let rightParagraph = NSMutableParagraphStyle()
     rightParagraph.alignment = .right
     rightParagraph.lineBreakMode = .byClipping
 
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: speedFont,
+    let valueAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold),
         .foregroundColor: tint,
         .paragraphStyle: rightParagraph
     ]
+    let unitAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 8.0, weight: .medium),
+        .foregroundColor: tint.withAlphaComponent(0.72),
+        .paragraphStyle: rightParagraph
+    ]
+
+    func formatted(_ text: String) -> NSAttributedString {
+        guard let idx = text.firstIndex(of: " ") else {
+            return NSAttributedString(string: text, attributes: valueAttrs)
+        }
+        let r = NSMutableAttributedString(string: String(text[..<idx]), attributes: valueAttrs)
+        r.append(NSAttributedString(string: String(text[idx...]), attributes: unitAttrs))
+        return r
+    }
 
     drawSymbol("arrow.up", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 15.8))
     drawSymbol("arrow.down", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 5.4))
 
-    NSString(string: uploadText).draw(
-        in: NSRect(x: 9.5, y: 10.75, width: itemWidth - 11.0, height: 11.0),
-        withAttributes: attrs
+    formatted(uploadText).draw(
+        in: NSRect(x: 9.5, y: 10.75, width: itemWidth - 11.0, height: 11.0)
     )
-    NSString(string: downloadText).draw(
-        in: NSRect(x: 9.5, y: 0.25, width: itemWidth - 11.0, height: 11.0),
-        withAttributes: attrs
+    formatted(downloadText).draw(
+        in: NSRect(x: 9.5, y: 0.25, width: itemWidth - 11.0, height: 11.0)
     )
 
     ctx.restoreGState()

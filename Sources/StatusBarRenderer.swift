@@ -4,7 +4,8 @@ enum StatusBarRenderer {
     static let itemWidth: CGFloat = 62
     static let itemHeight: CGFloat = 22
 
-    private static let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
+    private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
+    private static let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
 
     private static let rightParagraph: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
@@ -13,11 +14,34 @@ enum StatusBarRenderer {
         return style
     }()
 
-    private static let speedAttributes: [NSAttributedString.Key: Any] = [
-        .font: speedFont,
+    private static let valueAttributes: [NSAttributedString.Key: Any] = [
+        .font: valueFont,
         .foregroundColor: NSColor.black,
         .paragraphStyle: rightParagraph
     ]
+
+    private static let unitAttributes: [NSAttributedString.Key: Any] = [
+        .font: unitFont,
+        .foregroundColor: NSColor.black.withAlphaComponent(0.72),
+        .paragraphStyle: rightParagraph
+    ]
+
+    private static func formattedSpeed(_ text: String) -> NSAttributedString {
+        guard let spaceIdx = text.firstIndex(of: " ") else {
+            return NSAttributedString(string: text, attributes: valueAttributes)
+        }
+        let result = NSMutableAttributedString(
+            string: String(text[..<spaceIdx]),
+            attributes: valueAttributes
+        )
+        result.append(
+            NSAttributedString(
+                string: String(text[spaceIdx...]),
+                attributes: unitAttributes
+            )
+        )
+        return result
+    }
 
     private static let triangleConfig = NSImage.SymbolConfiguration(pointSize: 5.4, weight: .semibold)
         .applying(.init(hierarchicalColor: .black))
@@ -82,15 +106,13 @@ enum StatusBarRenderer {
             let downSymbol = (arrowStyle == .triangle) ? triangleDownImage : classicDownImage
 
             drawCentered(upSymbol, at: topArrowCenter)
-            NSString(string: uploadText).draw(
-                in: NSRect(x: textX, y: topY, width: textWidth, height: rowHeight),
-                withAttributes: speedAttributes
+            formattedSpeed(uploadText).draw(
+                in: NSRect(x: textX, y: topY, width: textWidth, height: rowHeight)
             )
 
             drawCentered(downSymbol, at: bottomArrowCenter)
-            NSString(string: downloadText).draw(
-                in: NSRect(x: textX, y: bottomY, width: textWidth, height: rowHeight),
-                withAttributes: speedAttributes
+            formattedSpeed(downloadText).draw(
+                in: NSRect(x: textX, y: bottomY, width: textWidth, height: rowHeight)
             )
 
             return true
