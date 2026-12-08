@@ -11,10 +11,11 @@ Ultra-lightweight. Zero dependencies. Accurate under VPN, proxy, and split-tunne
 
 [![Download Wave](https://img.shields.io/badge/Download-Wave.dmg-0A84FF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/yuanzhizhuu/wave/releases/latest)
 
+[![Latest Release](https://img.shields.io/github/v/release/yuanzhizhuu/wave?style=flat-square&color=0A84FF&label=Release)](https://github.com/yuanzhizhuu/wave/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/yuanzhizhuu/wave/total?style=flat-square&color=34C759&label=Downloads)](https://github.com/yuanzhizhuu/wave/releases)
 [![macOS 13+](https://img.shields.io/badge/macOS-13.0%2B-1D1D1F?style=flat-square&logo=apple&logoColor=white)](#requirements)
 [![Apple Silicon](https://img.shields.io/badge/Arch-Apple%20Silicon-0A84FF?style=flat-square)](#requirements)
 [![Pure AppKit](https://img.shields.io/badge/Swift-Pure%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white)](#technical-details)
-[![Binary ~187 KB](https://img.shields.io/badge/Binary-~187%20KB-34C759?style=flat-square)](#at-a-glance)
 [![License MIT](https://img.shields.io/badge/License-MIT-8E8E93?style=flat-square)](LICENSE)
 
 <br />
@@ -34,7 +35,7 @@ Ultra-lightweight. Zero dependencies. Accurate under VPN, proxy, and split-tunne
 | | Wave | Typical Speed Monitors |
 | :--- | :--- | :--- |
 | **VPN / Proxy / TUN Accuracy** | **Accurate (1×)** — physical NICs only | Often **2× inflated** (`utun*` + `en0`) |
-| **Binary Size** | **~187 KB** (pure Swift / AppKit) | 10–60 MB |
+| **Footprint** | **Ultra-lightweight** (pure Swift / AppKit, zero deps) | Heavy (10–60+ MB, third-party frameworks) |
 | **Memory Usage** | **~12–15 MB** (zero disk writes) | 50–150+ MB |
 | **Menu Bar Jitter** | **None** (`62pt` fixed width + tabular digits) | Shifts constantly as digits change |
 | **Idle & Sleep Behavior** | **Zero redraws** when idle; pauses on sleep | Continuous polling & redraws |
@@ -119,11 +120,13 @@ wave/
 │   ├── build.sh                 # Compile, generate AppIcon.icns, assemble & sign .app
 │   ├── build_dmg.sh             # Package distributable .dmg image
 │   ├── generate_icon.swift      # Procedural macOS AppIcon.icns generator
-│   └── generate_hero.swift      # Retina light/dark README showcase generator
+│   ├── generate_hero.swift      # Retina light/dark README showcase generator
+│   └── generate_social_preview.swift # 1280x640 GitHub Social Preview generator
 ├── assets/
 │   ├── icon.png
 │   ├── hero-light.png
-│   └── hero-dark.png
+│   ├── hero-dark.png
+│   └── social-preview.png
 └── LICENSE
 ```
 
