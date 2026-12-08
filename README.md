@@ -29,19 +29,6 @@ Ultra-lightweight. Zero dependencies. Accurate under VPN, proxy, and split-tunne
 
 ---
 
-## At a Glance
-
-| | Wave | Typical Speed Monitors |
-| :--- | :--- | :--- |
-| **VPN / Proxy / TUN Accuracy** | **Accurate (1×)** — physical NICs only | Often **2× inflated** (`utun*` + `en0`) |
-| **Footprint** | **Ultra-lightweight** (pure Swift / AppKit, zero deps) | Heavy bundles with third-party frameworks |
-| **Resource Usage** | **Minimal memory** & zero runtime disk writes | High memory footprint & background logging |
-| **Menu Bar Jitter** | **None** (`62pt` fixed width + tabular digits) | Shifts constantly as digits change |
-| **Idle & Sleep Behavior** | **Zero redraws** when idle; pauses on sleep | Continuous polling & redraws |
-| **Price & License** | **Free & Open Source (MIT)** | Paid or freemium |
-
----
-
 ## Features
 
 - **Clean & Jitter-Free**: Compact two-line `↑` / `↓` display with fixed width and monospaced digits, rendered as a Retina template image that adapts seamlessly to light and dark menu bars.
