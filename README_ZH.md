@@ -12,7 +12,6 @@
 [![下载 Wave](https://img.shields.io/badge/立即下载-Wave.dmg-0A84FF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/yuanzhizhuu/wave/releases/latest)
 
 [![最新版本](https://img.shields.io/github/v/release/yuanzhizhuu/wave?style=flat-square&color=0A84FF&label=%E7%89%88%E6%9C%AC)](https://github.com/yuanzhizhuu/wave/releases/latest)
-[![下载量](https://img.shields.io/github/downloads/yuanzhizhuu/wave/total?style=flat-square&color=34C759&label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/yuanzhizhuu/wave/releases)
 [![macOS 13+](https://img.shields.io/badge/macOS-13.0%2B-1D1D1F?style=flat-square&logo=apple&logoColor=white)](#系统要求)
 [![Apple Silicon](https://img.shields.io/badge/芯片-Apple%20Silicon-0A84FF?style=flat-square)](#系统要求)
 [![Pure AppKit](https://img.shields.io/badge/Swift-纯原生%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white)](#技术细节)
@@ -35,8 +34,8 @@
 | | Wave | 常见网速监控软件 |
 | :--- | :--- | :--- |
 | **开代理 / VPN / TUN 准确度** | **真实 1×**（仅统计物理网卡） | 经常 **虚高 2×**（虚拟网卡叠加） |
-| **体量与依赖** | **极致轻量**（纯 Swift / AppKit，零第三方依赖） | 臃肿（10–60+ MB，含大量框架依赖） |
-| **内存占用** | **约 12–15 MB**（零磁盘写入） | 50–150+ MB |
+| **体量与依赖** | **极致轻量**（纯 Swift / AppKit，零第三方依赖） | 体积臃肿，依赖大量第三方框架 |
+| **资源占用** | **极低内存占用**，运行期零磁盘写入 | 内存占用高，常伴随后台写入 |
 | **菜单栏防抖动** | **绝不跳动**（固定 `62pt` + 等宽数字） | 数字变化时图标左右晃动 |
 | **空闲与息屏功耗** | **无变化零重绘**，息屏自动暂停归零 | 持续轮询与高频重绘 |
 | **开源与费用** | **完全免费开源（MIT）** | 收费或功能受限 |
