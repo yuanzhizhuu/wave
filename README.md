@@ -6,7 +6,7 @@
 
 A minimal macOS menu bar network speed monitor.
 
-[Download](https://github.com/yuanzhizhuu/wave/releases/latest) · **English** · [简体中文](README_ZH.md) · [日本語](README_JA.md)
+[Download](https://github.com/yuanzhizhuu/wave/releases/latest) · **English** · [简体中文](README_ZH.md)
 
 <br />
 
@@ -27,7 +27,7 @@ A minimal macOS menu bar network speed monitor.
 - Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
 - Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
 - Native menu controls: refresh interval (`0.5s` / `1s` / `2s` / `3s`), unit (`KB/s` / `Kbps`), arrow style (`↑↓` / `▲▼`), interface scope, and Launch at Login.
-- Follows system language (English, Simplified Chinese, and Japanese).
+- Follows system language (English and Simplified Chinese).
 
 ## Requirements
 
@@ -71,8 +71,7 @@ wave/
 ├── Resources/
 │   ├── Info.plist
 │   ├── en.lproj/Localizable.strings
-│   ├── zh-Hans.lproj/Localizable.strings
-│   └── ja.lproj/Localizable.strings
+│   └── zh-Hans.lproj/Localizable.strings
 ├── scripts/
 │   ├── build.sh
 │   ├── build_dmg.sh

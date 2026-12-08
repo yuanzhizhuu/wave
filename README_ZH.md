@@ -6,7 +6,7 @@
 
 一个极简的 macOS 菜单栏网速显示工具。
 
-[下载 DMG](https://github.com/yuanzhizhuu/wave/releases/latest) · [English](README.md) · **简体中文** · [日本語](README_JA.md)
+[下载 DMG](https://github.com/yuanzhizhuu/wave/releases/latest) · [English](README.md) · **简体中文**
 
 <br />
 
@@ -27,7 +27,7 @@
 - 纯 Swift / AppKit 实现，无第三方依赖，无弹窗面板，不记录历史流量，运行期无磁盘写入。
 - 网速无变化时不重绘；息屏自动暂停并归零。
 - 原生下拉菜单设置：刷新间隔（`0.5s` / `1s` / `2s` / `3s`）、单位（`KB/s` / `Kbps`）、箭头样式（`↑↓` / `▲▼`）、指定网卡、开机自动启动。
-- 跟随系统语言（简体中文 / 英文 / 日语）。
+- 跟随系统语言（简体中文 / 英文）。
 
 ## 环境要求
 
@@ -71,8 +71,7 @@ wave/
 ├── Resources/
 │   ├── Info.plist
 │   ├── en.lproj/Localizable.strings
-│   ├── zh-Hans.lproj/Localizable.strings
-│   └── ja.lproj/Localizable.strings
+│   └── zh-Hans.lproj/Localizable.strings
 ├── scripts/
 │   ├── build.sh
 │   ├── build_dmg.sh

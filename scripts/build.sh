@@ -39,7 +39,6 @@ cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp -R "$ROOT_DIR/Resources/en.lproj" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$ROOT_DIR/Resources/zh-Hans.lproj" "$APP_BUNDLE/Contents/Resources/"
-cp -R "$ROOT_DIR/Resources/ja.lproj" "$APP_BUNDLE/Contents/Resources/"
 
 echo "==> Ad-hoc signing $APP_NAME.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
