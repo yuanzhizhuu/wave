@@ -55,7 +55,7 @@ macOS Command Line Tools（`swiftc`、`codesign`、`hdiutil`）のみ必要で�
 <details>
 <summary>技術詳細</summary>
 
-- **カウンタ取得**：`sysctl`（`NET_RT_IFLIST2` / `if_data64`）で 64 ビットカーネルカウンタを再利用バッファ経由で読み取り、`utun*`・`lo*`・`bridge*`・`awdl*` などの仮想インターフェースと 512 B/s 未満の微弱なノイズを除外。
+- **カウンタ取得**：`sysctl`（`NET_RT_IFLIST2` / `if_data64`）で 64 ビットカーネルカウンタを再利用バッファ経由で読み取り、`utun*`・`lo*`・`bridge*`・`awdl*` などの仮想インターフェースと 1 KB/s 未満の微弱なノイズを除外。
 - **スケジューリング**：直列 `.utility` QoS の `DispatchQueue`、コアレッシング付き `DispatchSourceTimer`、インターフェース変化検知用の `NWPathMonitor`、`NSWorkspace` のスリープ／復帰通知を使用。
 - **ログイン時起動**：`SMAppService.mainApp` を使用。
 
