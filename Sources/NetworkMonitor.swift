@@ -29,8 +29,9 @@ final class NetworkMonitor {
         let outBytes: UInt64
     }
 
+    private let clock = ContinuousClock()
     private var previousCounters: [String: CounterPair] = [:]
-    private var lastSampleTime: TimeInterval?
+    private var lastSampleInstant: ContinuousClock.Instant?
     private var cachedPhysicalInterfaces: [PhysicalInterfaceInfo] = []
     private var physicalIndexToName: [UInt32: String] = [:]
     private var connectedBSDNames: Set<String> = []
@@ -61,7 +62,7 @@ final class NetworkMonitor {
 
     /// Explicitly discards prior counters and timestamps (e.g., on system wake).
     func resetBaseline() {
-        lastSampleTime = nil
+        lastSampleInstant = nil
         previousCounters.removeAll(keepingCapacity: true)
     }
 
@@ -187,24 +188,25 @@ final class NetworkMonitor {
     /// Samples 64-bit byte counters from the kernel routing table (NET_RT_IFLIST2)
     /// and computes upload/download speed across real physical interfaces only.
     func sample(expectedInterval: TimeInterval, onlyInterfaceBSDName: String? = nil) -> SpeedSample {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = clock.now
         let currentCounters = readKernelInterfaceCounters()
         let selectedFilter = (onlyInterfaceBSDName?.isEmpty == false) ? onlyInterfaceBSDName : nil
 
-        guard let prevTime = lastSampleTime else {
+        guard let prevInstant = lastSampleInstant else {
             previousCounters = currentCounters
-            lastSampleTime = now
+            lastSampleInstant = now
             return SpeedSample(
                 uploadBytesPerSec: 0,
                 downloadBytesPerSec: 0
             )
         }
 
-        let dt = now - prevTime
+        let elapsed = prevInstant.duration(to: now)
+        let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
         let maxValidDt = max(expectedInterval * 3.5, 15.0)
         if dt <= 0.05 || dt > maxValidDt {
             previousCounters = currentCounters
-            lastSampleTime = now
+            lastSampleInstant = now
             return SpeedSample(
                 uploadBytesPerSec: 0,
                 downloadBytesPerSec: 0
@@ -240,7 +242,7 @@ final class NetworkMonitor {
         }
 
         previousCounters = currentCounters
-        lastSampleTime = now
+        lastSampleInstant = now
 
         return SpeedSample(
             uploadBytesPerSec: Double(totalDeltaOut) / dt,
@@ -274,16 +276,14 @@ final class NetworkMonitor {
         var offset = 0
 
         sysctlBuffer.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return }
-
             while offset + MemoryLayout<if_msghdr>.size <= actualLength {
-                let msgPtr = baseAddress.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self)
-                let msgLen = Int(msgPtr.pointee.ifm_msglen)
+                let hdr = rawBuffer.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
+                let msgLen = Int(hdr.ifm_msglen)
                 guard msgLen > 0, offset + msgLen <= actualLength else { break }
 
-                if Int32(msgPtr.pointee.ifm_type) == RTM_IFINFO2,
+                if Int32(hdr.ifm_type) == RTM_IFINFO2,
                    offset + MemoryLayout<if_msghdr2>.size <= actualLength {
-                    let ifm2 = baseAddress.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    let ifm2 = rawBuffer.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
                     if let name = physicalIndexToName[UInt32(ifm2.ifm_index)] {
                         result[name] = CounterPair(
                             inBytes: ifm2.ifm_data.ifi_ibytes,
