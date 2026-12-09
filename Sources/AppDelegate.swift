@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastRenderedSnapshot: RenderSnapshot?
     private var lastUploadRate: Double = 0
     private var lastDownloadRate: Double = 0
+    private var uploadIdleTicks: Int = 0
+    private var downloadIdleTicks: Int = 0
     private var lastBuiltScopeInterfaces: [PhysicalInterfaceStatus]?
     private var lastBuiltScopeSelection: String?
 
@@ -72,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 self.rebuildScopeSubmenuOnMain(allInterfaces: initialInterfaces)
             }
-            self.rescheduleTimerOnMonitorQueue()
+            self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
     }
 
@@ -298,13 +300,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Background Monitor Queue
 
-    private func rescheduleTimerOnMonitorQueue() {
+    private func rescheduleTimerOnMonitorQueue(fastFirstTick: Bool = false) {
         monitorTimer?.cancel()
         monitorTimer = nil
 
         guard !monitorConfig.isScreenAsleep else { return }
 
         let interval = monitorConfig.refreshInterval
+        if fastFirstTick && interval > 0.5 {
+            let timer = DispatchSource.makeTimerSource(queue: monitorQueue)
+            timer.schedule(deadline: .now() + 0.5, leeway: .milliseconds(50))
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.tickOnMonitorQueue()
+                self.rescheduleTimerOnMonitorQueue(fastFirstTick: false)
+            }
+            timer.resume()
+            monitorTimer = timer
+            return
+        }
+
         let leewayMs = max(100, Int(interval * 150))
 
         let timer = DispatchSource.makeTimerSource(queue: monitorQueue)
@@ -320,19 +335,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorTimer = timer
     }
 
+    /// Instant response on spikes; light decay on abrupt drops so short intervals glide instead of flickering.
+    private func smoothRate(
+        raw: Double,
+        previous: Double,
+        idleTicks: inout Int,
+        interval: TimeInterval
+    ) -> Double {
+        let floor = SpeedFormatter.noiseFloorBytesPerSec
+
+        if raw >= floor {
+            idleTicks = 0
+            if raw >= previous {
+                return raw
+            }
+            let rawWeight = (interval <= 1.0) ? 0.70 : 0.85
+            return raw * rawWeight + previous * (1.0 - rawWeight)
+        }
+
+        idleTicks += 1
+        // Allow at most one soft glide-down frame on fast intervals when dropping from an active burst.
+        if idleTicks == 1 && interval <= 1.0 && previous >= floor * 4.0 {
+            return previous * 0.35
+        }
+        return 0
+    }
+
     private func tickOnMonitorQueue() {
         guard !monitorConfig.isScreenAsleep else { return }
 
-        let sample = monitor.sample(
+        guard let sample = monitor.sample(
             expectedInterval: monitorConfig.refreshInterval,
             onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName
+        ) else {
+            return
+        }
+
+        let smoothedUpload = smoothRate(
+            raw: sample.uploadBytesPerSec,
+            previous: lastUploadRate,
+            idleTicks: &uploadIdleTicks,
+            interval: monitorConfig.refreshInterval
+        )
+        let smoothedDownload = smoothRate(
+            raw: sample.downloadBytesPerSec,
+            previous: lastDownloadRate,
+            idleTicks: &downloadIdleTicks,
+            interval: monitorConfig.refreshInterval
         )
 
-        lastUploadRate = sample.uploadBytesPerSec
-        lastDownloadRate = sample.downloadBytesPerSec
+        lastUploadRate = smoothedUpload
+        lastDownloadRate = smoothedDownload
 
-        let uploadStr = SpeedFormatter.formatRate(sample.uploadBytesPerSec, mode: monitorConfig.unitMode)
-        let downloadStr = SpeedFormatter.formatRate(sample.downloadBytesPerSec, mode: monitorConfig.unitMode)
+        let uploadStr = SpeedFormatter.formatRate(smoothedUpload, mode: monitorConfig.unitMode)
+        let downloadStr = SpeedFormatter.formatRate(smoothedDownload, mode: monitorConfig.unitMode)
 
         let nextSnapshot = RenderSnapshot(
             uploadText: uploadStr,
@@ -367,6 +423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func resetDisplayedRatesOnMonitorQueue() {
         lastUploadRate = 0
         lastDownloadRate = 0
+        uploadIdleTicks = 0
+        downloadIdleTicks = 0
         let zeroText = SpeedFormatter.formatRate(0, mode: monitorConfig.unitMode)
         let snapshot = RenderSnapshot(
             uploadText: zeroText,
@@ -452,7 +510,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.selectedInterfaceBSDName = bsdName
-            self.tickOnMonitorQueue()
+            self.monitor.resetBaseline()
+            _ = self.monitor.sample(
+                expectedInterval: self.monitorConfig.refreshInterval,
+                onlyInterfaceBSDName: bsdName
+            )
+            self.resetDisplayedRatesOnMonitorQueue()
+            self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
     }
 
@@ -505,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
             )
             self.resetDisplayedRatesOnMonitorQueue()
-            self.rescheduleTimerOnMonitorQueue()
+            self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
     }
 

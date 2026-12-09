@@ -70,6 +70,7 @@ final class NetworkMonitor {
     /// and resolves which physical interfaces currently hold routable IP addresses.
     func refreshPhysicalInterfaces() {
         var result: [PhysicalInterfaceInfo] = []
+        var seenBSDNames: Set<String> = []
 
         if let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] {
             for iface in interfaces {
@@ -91,14 +92,21 @@ final class NetworkMonitor {
                     bsdName.hasPrefix("awdl") ||
                     bsdName.hasPrefix("llw") ||
                     bsdName.hasPrefix("ap") ||
-                    bsdName.hasPrefix("anpi") {
+                    bsdName.hasPrefix("anpi") ||
+                    bsdName.hasPrefix("feth") ||
+                    bsdName.hasPrefix("vmenet") ||
+                    bsdName.hasPrefix("gif") ||
+                    bsdName.hasPrefix("stf") {
                     continue
                 }
 
                 let rawLocalized = (SCNetworkInterfaceGetLocalizedDisplayName(iface) as String?) ?? bsdName
-                if rawLocalized.localizedCaseInsensitiveContains("Bridge") {
+                if rawLocalized.localizedCaseInsensitiveContains("Bridge") ||
+                    rawLocalized.contains("网桥") {
                     continue
                 }
+
+                guard seenBSDNames.insert(bsdName).inserted else { continue }
 
                 let cleanedName = cleanDisplayName(rawLocalized, bsdName: bsdName)
                 result.append(PhysicalInterfaceInfo(bsdName: bsdName, displayName: cleanedName))
@@ -187,9 +195,12 @@ final class NetworkMonitor {
 
     /// Samples 64-bit byte counters from the kernel routing table (NET_RT_IFLIST2)
     /// and computes upload/download speed across real physical interfaces only.
-    func sample(expectedInterval: TimeInterval, onlyInterfaceBSDName: String? = nil) -> SpeedSample {
+    /// Returns `nil` if the kernel read transiently fails, preserving the prior baseline.
+    func sample(expectedInterval: TimeInterval, onlyInterfaceBSDName: String? = nil) -> SpeedSample? {
         let now = clock.now
-        let currentCounters = readKernelInterfaceCounters()
+        guard let currentCounters = readKernelInterfaceCounters() else {
+            return nil
+        }
         let selectedFilter = (onlyInterfaceBSDName?.isEmpty == false) ? onlyInterfaceBSDName : nil
 
         guard let prevInstant = lastSampleInstant else {
@@ -250,21 +261,36 @@ final class NetworkMonitor {
         )
     }
 
-    private func readKernelInterfaceCounters() -> [String: CounterPair] {
+    private func readKernelInterfaceCounters() -> [String: CounterPair]? {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
-        var length: size_t = 0
+        var actualLength: size_t = 0
+        var succeeded = false
 
-        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
-            return [:]
+        for _ in 0..<3 {
+            var length: size_t = 0
+            guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
+                return nil
+            }
+
+            if sysctlBuffer.count < length {
+                sysctlBuffer = [UInt8](repeating: 0, count: length + 512)
+            }
+
+            actualLength = sysctlBuffer.count
+            if sysctl(&mib, UInt32(mib.count), &sysctlBuffer, &actualLength, nil, 0) == 0 {
+                succeeded = true
+                break
+            }
+
+            if errno == ENOMEM {
+                sysctlBuffer = [UInt8](repeating: 0, count: max(sysctlBuffer.count * 2, length + 2048))
+                continue
+            }
+            return nil
         }
 
-        if sysctlBuffer.count < length {
-            sysctlBuffer = [UInt8](repeating: 0, count: length + 512)
-        }
-
-        var actualLength = sysctlBuffer.count
-        guard sysctl(&mib, UInt32(mib.count), &sysctlBuffer, &actualLength, nil, 0) == 0 else {
-            return [:]
+        guard succeeded, actualLength > 0 else {
+            return nil
         }
 
         if physicalIndexToName.isEmpty {
