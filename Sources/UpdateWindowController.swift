@@ -80,6 +80,10 @@ final class UpdateWindowController: NSWindowController {
 
         guard let panel = window as? GlassCardPanel else { return }
 
+        // Flush any in-flight fade-out animation before re-presenting.
+        panel.orderOut(nil)
+        panel.alphaValue = 1
+
         switch mode {
         case .upToDate(let currentVersion):
             presentUpToDatePill(in: panel, currentVersion: currentVersion, token: token)
