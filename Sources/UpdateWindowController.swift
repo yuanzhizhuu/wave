@@ -49,7 +49,9 @@ final class UpdateWindowController: NSWindowController {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // Disable macOS's built-in borderless window shadow, which adds a harsh 1px black outline.
+        // We render a soft, borderless ambient shadow around the Liquid Glass view instead.
+        panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -98,23 +100,27 @@ final class UpdateWindowController: NSWindowController {
 
     // MARK: - 1. AirPods-Style Auto-Fading Glass Pill HUD
 
+    private static let shadowInset: CGFloat = 22
+
     private func presentUpToDatePill(in panel: GlassCardPanel, currentVersion: String, token: Int) {
         let (inner, heightConstraint) = buildPillView(currentVersion: currentVersion)
         inner.layoutSubtreeIfNeeded()
         let natural = inner.fittingSize
         let pillHeight: CGFloat = 44
         let pillWidth = max(210, ceil(natural.width))
-        let size = NSSize(width: pillWidth, height: pillHeight)
+        let cardSize = NSSize(width: pillWidth, height: pillHeight)
         heightConstraint.isActive = false
+
+        let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: pillHeight * 0.5)
 
         panel.isMovableByWindowBackground = false
         panel.onDismissClick = { [weak self] in
             self?.fadeOutAndClose(token: token)
         }
-        panel.setContentSize(size)
-        panel.contentView = wrapInLiquidGlass(inner, size: size, cornerRadius: pillHeight * 0.5)
+        panel.setContentSize(windowSize)
+        panel.contentView = wrapped
 
-        let targetOrigin = topCenterOrigin(for: size)
+        let targetOrigin = topCenterOrigin(for: windowSize)
         panel.setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y + 6))
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -197,13 +203,15 @@ final class UpdateWindowController: NSWindowController {
     private func presentInteractiveCard(in panel: GlassCardPanel, mode: Mode, width: CGFloat) {
         let (inner, widthConstraint) = buildCardView(for: mode, width: width)
         inner.layoutSubtreeIfNeeded()
-        let size = NSSize(width: width, height: ceil(inner.fittingSize.height))
+        let cardSize = NSSize(width: width, height: ceil(inner.fittingSize.height))
         widthConstraint.isActive = false
+
+        let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: 26)
 
         panel.isMovableByWindowBackground = true
         panel.onDismissClick = nil
-        panel.setContentSize(size)
-        panel.contentView = wrapInLiquidGlass(inner, size: size, cornerRadius: 26)
+        panel.setContentSize(windowSize)
+        panel.contentView = wrapped
         positionOpticalCenter(panel)
 
         panel.alphaValue = 0
@@ -309,20 +317,50 @@ final class UpdateWindowController: NSWindowController {
 
     // MARK: - Glass Wrapper & Positioning
 
-    private func wrapInLiquidGlass(_ inner: NSView, size: NSSize, cornerRadius: CGFloat) -> NSView {
-        let frame = NSRect(origin: .zero, size: size)
+    private func wrapInLiquidGlass(
+        _ inner: NSView,
+        cardSize: NSSize,
+        cornerRadius: CGFloat
+    ) -> (NSView, NSSize) {
+        let pad = Self.shadowInset
+        let windowSize = NSSize(width: cardSize.width + pad * 2, height: cardSize.height + pad * 2)
+        let host = NSView(frame: NSRect(origin: .zero, size: windowSize))
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let cardRect = NSRect(origin: NSPoint(x: pad, y: pad), size: cardSize)
+
+        // Soft, borderless ambient shadow cast from the exact rounded silhouette (zero harsh black rim).
+        let shadowHost = NSView(frame: cardRect)
+        shadowHost.wantsLayer = true
+        if let shadowLayer = shadowHost.layer {
+            shadowLayer.backgroundColor = NSColor.clear.cgColor
+            shadowLayer.shadowColor = NSColor.black.cgColor
+            shadowLayer.shadowOpacity = 0.24
+            shadowLayer.shadowRadius = 12
+            shadowLayer.shadowOffset = CGSize(width: 0, height: -4)
+            shadowLayer.shadowPath = CGPath(
+                roundedRect: CGRect(origin: .zero, size: cardSize),
+                cornerWidth: cornerRadius,
+                cornerHeight: cornerRadius,
+                transform: nil
+            )
+        }
+        host.addSubview(shadowHost)
+
+        let innerFrame = NSRect(origin: .zero, size: cardSize)
         inner.translatesAutoresizingMaskIntoConstraints = true
-        inner.frame = frame
+        inner.frame = innerFrame
         inner.autoresizingMask = [.width, .height]
 
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: frame)
+            let glass = NSGlassEffectView(frame: cardRect)
             glass.style = .regular
             glass.cornerRadius = cornerRadius
             glass.contentView = inner
-            return glass
+            host.addSubview(glass)
         } else {
-            let effect = NSVisualEffectView(frame: frame)
+            let effect = NSVisualEffectView(frame: cardRect)
             effect.material = .hudWindow
             effect.blendingMode = .behindWindow
             effect.state = .active
@@ -330,10 +368,12 @@ final class UpdateWindowController: NSWindowController {
             effect.layer?.cornerRadius = cornerRadius
             effect.layer?.masksToBounds = true
             effect.layer?.borderWidth = 0.5
-            effect.layer?.borderColor = NSColor.separatorColor.cgColor
+            effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
             effect.addSubview(inner)
-            return effect
+            host.addSubview(effect)
         }
+
+        return (host, windowSize)
     }
 
     private func activeScreen() -> NSScreen? {
@@ -341,12 +381,12 @@ final class UpdateWindowController: NSWindowController {
         return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
     }
 
-    private func topCenterOrigin(for size: NSSize) -> NSPoint {
+    private func topCenterOrigin(for windowSize: NSSize) -> NSPoint {
         guard let visibleFrame = activeScreen()?.visibleFrame else {
             return NSPoint(x: 200, y: 600)
         }
-        let x = visibleFrame.midX - size.width * 0.5
-        let y = visibleFrame.maxY - size.height - 20
+        let x = visibleFrame.midX - windowSize.width * 0.5
+        let y = visibleFrame.maxY - windowSize.height + Self.shadowInset - 20
         return NSPoint(x: round(x), y: round(y))
     }
 
