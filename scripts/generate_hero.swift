@@ -207,7 +207,7 @@ func renderHero(theme: HeroTheme) {
 
     // 3. Expanded Native Dropdown Menu (exact 5pt below menu bar, left-aligned to active pill)
     let menuW: CGFloat = 228
-    let menuH: CGFloat = 204
+    let menuH: CGFloat = 231
     let menuX = pillX
     let menuY = menuBarY - 5 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
@@ -287,6 +287,9 @@ func renderHero(theme: HeroTheme) {
 
     rowY -= 19
     drawMenuRow(yCenter: rowY, label: "Launch at Login", checked: true)
+
+    rowY -= 27
+    drawMenuRow(yCenter: rowY, label: "Check for Updates…", preview: "v1.1.0")
 
     rowY -= 19
     ctx.setFillColor(sepColor)

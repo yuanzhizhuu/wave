@@ -26,7 +26,7 @@
 - 仅统计物理硬件网卡流量，在 VPN、代理、TUN 与分流场景（Clash、Surge、Sing-box、WireGuard、Tailscale 等）下不重复计数。
 - 纯 Swift / AppKit 实现，无第三方依赖，无弹窗面板，不记录历史流量，运行期无磁盘写入。
 - 网速无变化时不重绘；息屏自动暂停并归零。
-- 原生下拉菜单设置：刷新间隔（`0.5s` / `1s` / `2s` / `3s`）、单位（`KB/s` / `Kbps`）、箭头样式（`↑↓` / `▲▼`）、指定网卡、开机自动启动。
+- 原生下拉菜单设置：刷新间隔（`0.5s` / `1s` / `2s` / `3s`）、单位（`KB/s` / `Kbps`）、箭头样式（`↑↓` / `▲▼`）、指定网卡、开机自动启动与 GitHub Releases 检查更新。
 - 跟随系统语言（简体中文 / 英文）。
 
 ## 环境要求
@@ -67,7 +67,9 @@ wave/
 │   ├── NetworkMonitor.swift
 │   ├── SpeedFormatter.swift
 │   ├── SettingsStore.swift
-│   └── StatusBarRenderer.swift
+│   ├── StatusBarRenderer.swift
+│   ├── UpdateChecker.swift
+│   └── UpdateWindowController.swift
 ├── Resources/
 │   ├── Info.plist
 │   ├── en.lproj/Localizable.strings

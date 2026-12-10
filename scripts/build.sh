@@ -30,6 +30,8 @@ swiftc \
     "$ROOT_DIR/Sources/SpeedFormatter.swift" \
     "$ROOT_DIR/Sources/SettingsStore.swift" \
     "$ROOT_DIR/Sources/StatusBarRenderer.swift" \
+    "$ROOT_DIR/Sources/UpdateChecker.swift" \
+    "$ROOT_DIR/Sources/UpdateWindowController.swift" \
     "$ROOT_DIR/Sources/AppDelegate.swift" \
     "$ROOT_DIR/Sources/main.swift" \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

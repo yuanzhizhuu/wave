@@ -1,3 +1,6 @@
+"menu.check_updates" = "检查更新…";
+"menu.checking_updates" = "正在检查更新…";
+"menu.update_available_label" = "发现新版本";
 "menu.quit" = "退出 Wave";
 
 "status.not_found" = "未找到";
@@ -25,3 +28,12 @@
 
 "alert.launch_at_login_title" = "无法更改开机自动启动";
 "alert.ok" = "好";
+
+"update.window_available_title" = "发现新版本";
+"update.download" = "前往下载";
+"update.later" = "稍后";
+"update.skip" = "跳过此版本";
+"update.up_to_date_title" = "Wave 已是最新版本";
+"update.error_title" = "无法检查更新";
+"update.error_body" = "无法连接到 GitHub 发布页（%@）。";
+"update.open_releases" = "打开发布页";

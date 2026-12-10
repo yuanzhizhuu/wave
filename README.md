@@ -26,7 +26,7 @@ A minimal macOS menu bar network speed monitor.
 - Reads physical network interfaces only — stays accurate with VPN, proxy, TUN, and split-tunnel setups (Clash, Surge, Sing-box, WireGuard, Tailscale, etc.) without double-counting.
 - Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
 - Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
-- Native menu controls: refresh interval (`0.5s` / `1s` / `2s` / `3s`), unit (`KB/s` / `Kbps`), arrow style (`↑↓` / `▲▼`), interface scope, and Launch at Login.
+- Native menu controls: refresh interval (`0.5s` / `1s` / `2s` / `3s`), unit (`KB/s` / `Kbps`), arrow style (`↑↓` / `▲▼`), interface scope, Launch at Login, and GitHub Releases update check.
 - Follows system language (English and Simplified Chinese).
 
 ## Requirements
@@ -67,7 +67,9 @@ wave/
 │   ├── NetworkMonitor.swift
 │   ├── SpeedFormatter.swift
 │   ├── SettingsStore.swift
-│   └── StatusBarRenderer.swift
+│   ├── StatusBarRenderer.swift
+│   ├── UpdateChecker.swift
+│   └── UpdateWindowController.swift
 ├── Resources/
 │   ├── Info.plist
 │   ├── en.lproj/Localizable.strings

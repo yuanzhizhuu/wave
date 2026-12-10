@@ -23,12 +23,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scopeRootItem: NSMenuItem!
     private var scopeSubmenu: NSMenu!
     private var launchAtLoginItem: NSMenuItem!
+    private var checkUpdatesItem: NSMenuItem!
     private var intervalMenuItems: [NSMenuItem] = []
     private var unitMenuItems: [NSMenuItem] = []
     private var arrowMenuItems: [NSMenuItem] = []
 
     private let settings = SettingsStore()
     private let monitor = NetworkMonitor()
+    private let updateChecker = UpdateChecker()
+    private lazy var updateWindowController = UpdateWindowController()
+    private var dailyUpdateTimer: DispatchSourceTimer?
 
     /// Dedicated utility-QoS serial queue (scheduled on Efficiency Cores on Apple Silicon).
     private let monitorQueue = DispatchQueue(label: "com.wave.monitor", qos: .utility)
@@ -76,9 +80,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
+
+        // Check once shortly after launch, then once every 24 hours while running.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.triggerAutomaticUpdateCheck(force: true)
+        }
+        startDailyUpdateTimer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        dailyUpdateTimer?.cancel()
+        dailyUpdateTimer = nil
         monitorQueue.sync {
             monitorTimer?.cancel()
             monitorTimer = nil
@@ -155,6 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLoginItem.target = self
         menu.addItem(launchAtLoginItem)
 
+        // Check for Updates
+        checkUpdatesItem = NSMenuItem(title: L("menu.check_updates"), action: #selector(handleCheckUpdatesClick), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        menu.addItem(checkUpdatesItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // Quit
@@ -221,6 +238,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
 
         launchAtLoginItem.state = settings.isLaunchAtLoginEnabled ? .on : .off
+        refreshUpdateMenuItemOnMain()
+    }
+
+    private func refreshUpdateMenuItemOnMain() {
+        if updateChecker.isChecking {
+            checkUpdatesItem.attributedTitle = nil
+            checkUpdatesItem.title = L("menu.checking_updates")
+            checkUpdatesItem.isEnabled = false
+        } else if let release = updateChecker.availableRelease,
+                  updateChecker.skippedVersion != release.version {
+            let attributed = NSMutableAttributedString(
+                string: "● ",
+                attributes: [
+                    .foregroundColor: NSColor.systemBlue,
+                    .font: NSFont.menuFont(ofSize: 10),
+                    .baselineOffset: 1.0
+                ]
+            )
+            // Omit foregroundColor on main text so AppKit automatically inverts it to white on hover highlight.
+            attributed.append(
+                NSAttributedString(
+                    string: L("menu.update_available_label"),
+                    attributes: [
+                        .font: NSFont.menuFont(ofSize: 13)
+                    ]
+                )
+            )
+            attributed.append(
+                NSAttributedString(
+                    string: "  v\(release.version)",
+                    attributes: [
+                        .font: NSFont.menuFont(ofSize: 12),
+                        .foregroundColor: NSColor.tertiaryLabelColor
+                    ]
+                )
+            )
+            checkUpdatesItem.title = ""
+            checkUpdatesItem.attributedTitle = attributed
+            checkUpdatesItem.isEnabled = true
+        } else {
+            checkUpdatesItem.title = ""
+            checkUpdatesItem.attributedTitle = styledMenuTitle(
+                label: L("menu.check_updates"),
+                value: "v\(updateChecker.currentVersion)"
+            )
+            checkUpdatesItem.isEnabled = true
+        }
     }
 
     private func rebuildScopeSubmenuOnMain(allInterfaces: [PhysicalInterfaceStatus]) {
@@ -571,6 +635,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.resetDisplayedRatesOnMonitorQueue()
             self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
+
+        // Re-check after wake only if 24h have elapsed since the last successful check.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) { [weak self] in
+            self?.triggerAutomaticUpdateCheck(force: false)
+        }
+    }
+
+    private func startDailyUpdateTimer() {
+        dailyUpdateTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        let interval = UpdateChecker.automaticCheckInterval
+        timer.schedule(
+            deadline: .now() + interval,
+            repeating: interval,
+            leeway: .seconds(600)
+        )
+        timer.setEventHandler { [weak self] in
+            self?.triggerAutomaticUpdateCheck(force: false)
+        }
+        timer.resume()
+        dailyUpdateTimer = timer
+    }
+
+    @objc private func handleCheckUpdatesClick() {
+        if let release = updateChecker.availableRelease,
+           updateChecker.skippedVersion != release.version {
+            presentUpdateAvailableWindow(release)
+            return
+        }
+
+        updateChecker.checkManually { [weak self] result in
+            guard let self else { return }
+            self.refreshUpdateMenuItemOnMain()
+            switch result {
+            case .updateAvailable(let release):
+                self.presentUpdateAvailableWindow(release)
+            case .upToDate(let currentVersion):
+                self.presentUpToDateWindow(currentVersion: currentVersion)
+            case .failed(let message):
+                self.presentUpdateErrorWindow(message: message)
+            }
+        }
+        refreshUpdateMenuItemOnMain()
+    }
+
+    private func triggerAutomaticUpdateCheck(force: Bool) {
+        monitorQueue.async { [weak self] in
+            guard let self, !self.monitorConfig.isScreenAsleep else { return }
+            self.updateChecker.checkAutomatically(force: force) { [weak self] release in
+                guard let self else { return }
+                self.refreshUpdateMenuItemOnMain()
+                if self.updateChecker.shouldAutoPrompt(for: release) {
+                    self.updateChecker.markAutoPrompted(version: release.version)
+                    self.presentUpdateAvailableWindow(release)
+                }
+            }
+        }
+    }
+
+    private func presentUpdateAvailableWindow(_ release: ReleaseInfo) {
+        updateWindowController.present(
+            mode: .updateAvailable(currentVersion: updateChecker.currentVersion, release: release),
+            onDownload: {
+                NSWorkspace.shared.open(release.releaseURL)
+            },
+            onSkip: { [weak self] in
+                guard let self else { return }
+                self.updateChecker.skipVersion(release.version)
+                self.refreshUpdateMenuItemOnMain()
+            }
+        )
+    }
+
+    private func presentUpToDateWindow(currentVersion: String) {
+        updateWindowController.present(mode: .upToDate(currentVersion: currentVersion))
+    }
+
+    private func presentUpdateErrorWindow(message: String) {
+        updateWindowController.present(
+            mode: .error(message: message),
+            onOpenReleases: {
+                NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
+            }
+        )
     }
 
     @objc private func quitApp() {

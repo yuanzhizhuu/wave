@@ -1,3 +1,6 @@
+"menu.check_updates" = "Check for Updates…";
+"menu.checking_updates" = "Checking for Updates…";
+"menu.update_available_label" = "Update Available";
 "menu.quit" = "Quit Wave";
 
 "status.not_found" = "Not Found";
@@ -25,3 +28,12 @@
 
 "alert.launch_at_login_title" = "Unable to Update Launch at Login";
 "alert.ok" = "OK";
+
+"update.window_available_title" = "A New Version of Wave is Available";
+"update.download" = "Download";
+"update.later" = "Later";
+"update.skip" = "Skip This Version";
+"update.up_to_date_title" = "Wave is Up to Date";
+"update.error_title" = "Unable to Check for Updates";
+"update.error_body" = "Could not reach GitHub Releases (%@).";
+"update.open_releases" = "Open Releases";
