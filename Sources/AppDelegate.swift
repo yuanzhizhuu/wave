@@ -241,43 +241,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshUpdateMenuItemOnMain()
     }
 
+    private static let updateDotImage: NSImage = {
+        let size = NSSize(width: 12, height: 12)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let dotSize: CGFloat = 6.5
+            let rect = NSRect(
+                x: (size.width - dotSize) * 0.5,
+                y: (size.height - dotSize) * 0.5,
+                width: dotSize,
+                height: dotSize
+            )
+            NSColor.systemBlue.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }()
+
     private func refreshUpdateMenuItemOnMain() {
         if updateChecker.isChecking {
+            checkUpdatesItem.state = .off
+            checkUpdatesItem.onStateImage = nil
             checkUpdatesItem.attributedTitle = nil
             checkUpdatesItem.title = L("menu.checking_updates")
             checkUpdatesItem.isEnabled = false
         } else if let release = updateChecker.availableRelease,
                   updateChecker.skippedVersion != release.version {
-            let attributed = NSMutableAttributedString(
-                string: "● ",
-                attributes: [
-                    .foregroundColor: NSColor.systemBlue,
-                    .font: NSFont.menuFont(ofSize: 10),
-                    .baselineOffset: 1.0
-                ]
-            )
-            // Omit foregroundColor on main text so AppKit automatically inverts it to white on hover highlight.
-            attributed.append(
-                NSAttributedString(
-                    string: L("menu.update_available_label"),
-                    attributes: [
-                        .font: NSFont.menuFont(ofSize: 13)
-                    ]
-                )
-            )
-            attributed.append(
-                NSAttributedString(
-                    string: "  v\(release.version)",
-                    attributes: [
-                        .font: NSFont.menuFont(ofSize: 12),
-                        .foregroundColor: NSColor.tertiaryLabelColor
-                    ]
-                )
-            )
+            checkUpdatesItem.onStateImage = Self.updateDotImage
+            checkUpdatesItem.state = .on
             checkUpdatesItem.title = ""
-            checkUpdatesItem.attributedTitle = attributed
+            checkUpdatesItem.attributedTitle = styledMenuTitle(
+                label: L("menu.update_available_label"),
+                value: "v\(release.version)"
+            )
             checkUpdatesItem.isEnabled = true
         } else {
+            checkUpdatesItem.state = .off
+            checkUpdatesItem.onStateImage = nil
             checkUpdatesItem.title = ""
             checkUpdatesItem.attributedTitle = styledMenuTitle(
                 label: L("menu.check_updates"),

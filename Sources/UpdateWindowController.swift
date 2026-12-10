@@ -269,10 +269,15 @@ final class UpdateWindowController: NSWindowController {
             stack.addArrangedSubview(row)
             stack.setCustomSpacing(10, after: row)
 
-            let skip = NSButton(title: L("update.skip"), target: self, action: #selector(handleSkip))
+            let skip = NSButton(title: "", target: self, action: #selector(handleSkip))
             skip.isBordered = false
-            skip.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-            skip.contentTintColor = .tertiaryLabelColor
+            skip.attributedTitle = NSAttributedString(
+                string: L("update.skip"),
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]
+            )
             stack.addArrangedSubview(skip)
 
         case .error(let message):
