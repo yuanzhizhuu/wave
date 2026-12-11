@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupMenu() {
         menu = NSMenu()
+        menu.autoenablesItems = false
         menu.delegate = self
 
         // Refresh Interval submenu
