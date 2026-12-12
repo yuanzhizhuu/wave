@@ -289,7 +289,7 @@ func renderHero(theme: HeroTheme) {
     drawMenuRow(yCenter: rowY, label: "Launch at Login", checked: true)
 
     rowY -= 27
-    drawMenuRow(yCenter: rowY, label: "Check for Updates…", preview: "v1.1.0")
+    drawMenuRow(yCenter: rowY, label: "Check for Updates…", preview: "v1.1.2")
 
     rowY -= 19
     ctx.setFillColor(sepColor)
