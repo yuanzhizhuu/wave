@@ -22,11 +22,11 @@ A minimal macOS menu bar network speed monitor.
 
 ## What it does
 
-- Two-line `↑` / `↓` speed readout in the menu bar, fixed width (`62pt`), monospaced digits, template-rendered for light and dark mode.
+- Two-line `↑` / `↓` speed readout in the menu bar with Standard (`62pt`, `KB/s` / `Kbps`) and Compact (`51pt`, `KB` / `Kb`) styles, monospaced digits, quiet offline indicator (`—`), and template rendering for light and dark mode.
 - Reads physical network interfaces only — stays accurate with VPN, proxy, TUN, and split-tunnel setups (Clash, Surge, Sing-box, WireGuard, Tailscale, etc.) without double-counting.
 - Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
 - Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
-- Native menu controls: refresh interval (`0.5s` / `1s` / `2s` / `3s`), unit (`KB/s` / `Kbps`), arrow style (`↑↓` / `▲▼`), interface scope, Launch at Login, and GitHub Releases update check.
+- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with hover peak & time span, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Refresh, Unit, Display, Arrows, Interface, and Open at Login) alongside GitHub Releases update check.
 - Follows system language (English and Simplified Chinese).
 
 ## Requirements
@@ -56,7 +56,7 @@ Requires macOS Command Line Tools (`swiftc`, `codesign`, `hdiutil`).
 <summary>Technical details</summary>
 
 - **Counters**: 64-bit kernel counters via `sysctl` (`NET_RT_IFLIST2` / `if_data64`) with a reusable buffer; excludes virtual interfaces (`utun*`, `lo*`, `bridge*`, `awdl*`) and filters sub-1 KB/s background chatter.
-- **Scheduling**: Serial `.utility` QoS `DispatchQueue`, `DispatchSourceTimer` with coalescing leeway, `NWPathMonitor` for interface changes, and `NSWorkspace` sleep/wake notifications.
+- **Scheduling**: Serial `.utility` QoS `DispatchQueue`, `DispatchSourceTimer` with coalescing leeway, event-driven `NWPathMonitor` + `SCDynamicStore` interface/IP notifications, and `NSWorkspace` sleep/wake notifications.
 - **Launch at Login**: `SMAppService.mainApp`.
 
 ```text
@@ -68,6 +68,7 @@ wave/
 │   ├── SpeedFormatter.swift
 │   ├── SettingsStore.swift
 │   ├── StatusBarRenderer.swift
+│   ├── MenuHeaderView.swift
 │   ├── UpdateChecker.swift
 │   └── UpdateWindowController.swift
 ├── Resources/

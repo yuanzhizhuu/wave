@@ -25,23 +25,42 @@ func drawSymbol(
     img.draw(in: NSRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
 }
 
-func formattedSpeed(_ text: String, tint: NSColor, paragraph: NSParagraphStyle) -> NSAttributedString {
-    let valueAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold),
-        .foregroundColor: tint,
-        .paragraphStyle: paragraph
-    ]
-    let unitAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 8.0, weight: .medium),
-        .foregroundColor: tint.withAlphaComponent(0.72),
-        .paragraphStyle: paragraph
-    ]
-    guard let idx = text.firstIndex(of: " ") else {
-        return NSAttributedString(string: text, attributes: valueAttrs)
+func readAppVersion(rootDir: URL) -> String {
+    let plistURL = rootDir.appendingPathComponent("Resources/Info.plist")
+    guard let data = try? Data(contentsOf: plistURL),
+          let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          let version = dict["CFBundleShortVersionString"] as? String,
+          !version.isEmpty else {
+        return "2.0.0"
     }
-    let result = NSMutableAttributedString(string: String(text[..<idx]), attributes: valueAttrs)
-    result.append(NSAttributedString(string: String(text[idx...]), attributes: unitAttrs))
-    return result
+    return version
+}
+
+func drawClassicVectorArrow(isUp: Bool, center: CGPoint, color: CGColor, scale: CGFloat = 1.0, in ctx: CGContext) {
+    ctx.saveGState()
+    ctx.translateBy(x: center.x, y: center.y)
+    ctx.scaleBy(x: scale, y: scale)
+    let sign: CGFloat = isUp ? 1.0 : -1.0
+    let halfH: CGFloat = 3.0
+    let wingW: CGFloat = 2.45
+    let wingDrop: CGFloat = 2.35
+    let tipY = sign * halfH
+    let tailY = -sign * halfH
+
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: 0, y: tailY))
+    path.addLine(to: CGPoint(x: 0, y: tipY))
+    path.move(to: CGPoint(x: -wingW, y: tipY - sign * wingDrop))
+    path.addLine(to: CGPoint(x: 0, y: tipY))
+    path.addLine(to: CGPoint(x: wingW, y: tipY - sign * wingDrop))
+
+    ctx.addPath(path)
+    ctx.setStrokeColor(color)
+    ctx.setLineWidth(1.15)
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    ctx.strokePath()
+    ctx.restoreGState()
 }
 
 func drawWaveWidget(
@@ -55,25 +74,243 @@ func drawWaveWidget(
     ctx.translateBy(x: origin.x, y: origin.y)
 
     let itemWidth: CGFloat = 62
+    let itemHeight: CGFloat = 22
+    let midY = itemHeight * 0.5
+    let rowSpread: CGFloat = 5.0
+    let topCenterY = midY + rowSpread
+    let bottomCenterY = midY - rowSpread
+
+    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
+    let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
+
     let rightParagraph = NSMutableParagraphStyle()
     rightParagraph.alignment = .right
     rightParagraph.lineBreakMode = .byClipping
 
-    drawSymbol("arrow.up", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 15.8))
-    drawSymbol("arrow.down", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 5.4))
+    let leftParagraph = NSMutableParagraphStyle()
+    leftParagraph.alignment = .left
+    leftParagraph.lineBreakMode = .byClipping
 
-    formattedSpeed(uploadText, tint: tint, paragraph: rightParagraph).draw(
-        in: NSRect(x: 9.5, y: 10.75, width: itemWidth - 11.0, height: 11.0)
-    )
-    formattedSpeed(downloadText, tint: tint, paragraph: rightParagraph).draw(
-        in: NSRect(x: 9.5, y: 0.25, width: itemWidth - 11.0, height: 11.0)
-    )
+    let valueAttrs: [NSAttributedString.Key: Any] = [
+        .font: valueFont,
+        .foregroundColor: tint,
+        .paragraphStyle: rightParagraph
+    ]
+    let unitAttrs: [NSAttributedString.Key: Any] = [
+        .font: unitFont,
+        .foregroundColor: tint.withAlphaComponent(0.72),
+        .paragraphStyle: leftParagraph
+    ]
+
+    let arrowCenterX: CGFloat = 5.0
+    let valueX: CGFloat = 9.0
+    let unitX: CGFloat = 38.5
+    let columnGap: CGFloat = 2.0
+    let valueWidth = unitX - columnGap - valueX
+    let unitWidth = itemWidth - unitX
+
+    func drawRow(_ text: String, centerY: CGFloat) {
+        let boxHeight: CGFloat = 11.0
+        let baselineY = centerY - valueFont.capHeight * 0.5
+        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        let value = parts.first ?? text
+        let unit = parts.count > 1 ? parts[1] : ""
+
+        NSAttributedString(string: value, attributes: valueAttrs).draw(
+            in: NSRect(x: valueX, y: baselineY + valueFont.ascender - boxHeight, width: valueWidth, height: boxHeight)
+        )
+        if !unit.isEmpty {
+            NSAttributedString(string: unit, attributes: unitAttrs).draw(
+                in: NSRect(x: unitX, y: baselineY + unitFont.ascender - boxHeight, width: unitWidth, height: boxHeight)
+            )
+        }
+    }
+
+    let arrowCG = tint.withAlphaComponent(0.92).cgColor
+    drawClassicVectorArrow(isUp: true, center: CGPoint(x: arrowCenterX, y: topCenterY), color: arrowCG, in: ctx)
+    drawClassicVectorArrow(isUp: false, center: CGPoint(x: arrowCenterX, y: bottomCenterY), color: arrowCG, in: ctx)
+
+    drawRow(uploadText, centerY: topCenterY)
+    drawRow(downloadText, centerY: bottomCenterY)
 
     ctx.restoreGState()
 }
 
-func renderHero(theme: HeroTheme) {
-    // Focused, balanced desktop crop with a single clear visual center
+func buildSmoothWavePath(coords: [CGPoint]) -> CGMutablePath {
+    let path = CGMutablePath()
+    guard coords.count >= 2 else { return path }
+    let n = coords.count
+    var deltas = [CGFloat](repeating: 0, count: n - 1)
+    var slopes = [CGFloat](repeating: 0, count: n)
+    for i in 0..<(n - 1) {
+        let dx = coords[i + 1].x - coords[i].x
+        deltas[i] = dx > 0 ? (coords[i + 1].y - coords[i].y) / dx : 0
+    }
+    slopes[0] = deltas[0]
+    slopes[n - 1] = deltas[n - 2]
+    for i in 1..<(n - 1) {
+        slopes[i] = (deltas[i - 1] * deltas[i] <= 0) ? 0 : (deltas[i - 1] + deltas[i]) * 0.5
+    }
+    for i in 0..<(n - 1) {
+        if abs(deltas[i]) < 1e-6 {
+            slopes[i] = 0; slopes[i + 1] = 0
+        } else {
+            let a = slopes[i] / deltas[i], b = slopes[i + 1] / deltas[i]
+            let sq = a * a + b * b
+            if sq > 9.0 {
+                let t = 3.0 / sqrt(sq)
+                slopes[i] = t * a * deltas[i]; slopes[i + 1] = t * b * deltas[i]
+            }
+        }
+    }
+    path.move(to: coords[0])
+    for i in 0..<(n - 1) {
+        let p0 = coords[i], p1 = coords[i + 1]
+        let dx = (p1.x - p0.x) / 3.0
+        path.addCurve(
+            to: p1,
+            control1: CGPoint(x: p0.x + dx, y: p0.y + slopes[i] * dx),
+            control2: CGPoint(x: p1.x - dx, y: p1.y - slopes[i + 1] * dx)
+        )
+    }
+    return path
+}
+
+func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
+    ctx.saveGState()
+    ctx.setStrokeColor(color)
+    ctx.setLineWidth(1.0)
+    ctx.setLineJoin(.round)
+    let front = CGRect(x: origin.x + 2.8, y: origin.y + 0.8, width: 6.4, height: 6.8)
+    ctx.addPath(CGPath(roundedRect: front, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
+    ctx.strokePath()
+
+    let backPath = CGMutablePath()
+    backPath.move(to: CGPoint(x: origin.x + 2.4, y: origin.y + 3.0))
+    backPath.addLine(to: CGPoint(x: origin.x + 1.4, y: origin.y + 3.0))
+    backPath.addArc(tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 3.0), tangent2End: CGPoint(x: origin.x + 0.6, y: origin.y + 4.4), radius: 1.2)
+    backPath.addLine(to: CGPoint(x: origin.x + 0.6, y: origin.y + 8.4))
+    backPath.addArc(tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 9.4), tangent2End: CGPoint(x: origin.x + 2.0, y: origin.y + 9.4), radius: 1.2)
+    backPath.addLine(to: CGPoint(x: origin.x + 6.0, y: origin.y + 9.4))
+    ctx.addPath(backPath)
+    ctx.strokePath()
+    ctx.restoreGState()
+}
+
+func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: CGContext) {
+    let primaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
+    let secondaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.56) : NSColor(calibratedWhite: 0.10, alpha: 0.52)
+    let tertiaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.36) : NSColor(calibratedWhite: 0.10, alpha: 0.34)
+    let downloadTint = isDark
+        ? NSColor(srgbRed: 0.369, green: 0.620, blue: 0.961, alpha: 1.0)
+        : NSColor(srgbRed: 0.180, green: 0.482, blue: 0.910, alpha: 1.0)
+    let uploadTint = isDark
+        ? NSColor(srgbRed: 0.659, green: 0.690, blue: 0.745, alpha: 1.0)
+        : NSColor(srgbRed: 0.424, green: 0.463, blue: 0.529, alpha: 1.0)
+
+    let textInset: CGFloat = 14.0
+
+    // 1. Top live speed strip (y = 67 .. 83 relative to origin)
+    let topMidY = origin.y + 73.0
+    var cursorX = origin.x + textInset + 3.5
+
+    drawClassicVectorArrow(isUp: true, center: CGPoint(x: cursorX, y: topMidY), color: uploadTint.withAlphaComponent(0.85).cgColor, scale: 1.15, in: ctx)
+    cursorX += 6.0
+    let upStr = NSAttributedString(string: "1.24 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
+    upStr.draw(at: CGPoint(x: cursorX, y: topMidY - upStr.size().height * 0.5))
+    cursorX += upStr.size().width + 13.0
+
+    drawClassicVectorArrow(isUp: false, center: CGPoint(x: cursorX, y: topMidY), color: downloadTint.cgColor, scale: 1.15, in: ctx)
+    cursorX += 6.0
+    let dnStr = NSAttributedString(string: "48.6 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
+    dnStr.draw(at: CGPoint(x: cursorX, y: topMidY - dnStr.size().height * 0.5))
+
+    // 2. Borderless dual-wave sparkline (y = 28 .. 62 relative to origin)
+    let waveRect = CGRect(x: origin.x + 8.0, y: origin.y + 28.0, width: width - 16.0, height: 34.0)
+    let plotBottom = waveRect.minY + 2.5
+    let plotHeight = waveRect.height - 5.0
+    let count = 48
+    let stepX = (waveRect.width - 4.0) / CGFloat(count - 1)
+
+    var dlCoords: [CGPoint] = []
+    var ulCoords: [CGPoint] = []
+    for i in 0..<count {
+        let t = CGFloat(i) / CGFloat(count - 1)
+        let dlNorm = max(0.0, min(1.0, 0.36 + 0.34 * sin(t * 7.2 - 0.5) + 0.16 * sin(t * 14.5 + 0.4) + 0.12 * t))
+        let ulNorm = max(0.0, min(1.0, 0.14 + 0.11 * cos(t * 5.6 + 0.7) + 0.06 * sin(t * 11.0)))
+        let x = waveRect.minX + 2.0 + CGFloat(i) * stepX
+        dlCoords.append(CGPoint(x: x, y: plotBottom + dlNorm * plotHeight))
+        ulCoords.append(CGPoint(x: x, y: plotBottom + ulNorm * plotHeight))
+    }
+
+    let dlPath = buildSmoothWavePath(coords: dlCoords)
+    let ulPath = buildSmoothWavePath(coords: ulCoords)
+
+    func applyMask(leftRatio: CGFloat, rightRatio: CGFloat) {
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationIn)
+        let clear = makeColor(1, 1, 1, 0)
+        let solid = makeColor(1, 1, 1, 1)
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [clear, solid, solid, clear] as CFArray, locations: [0, leftRatio, 1.0 - rightRatio, 1.0]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: waveRect.minX, y: 0), end: CGPoint(x: waveRect.maxX, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        ctx.restoreGState()
+    }
+
+    // Area fills
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    for (path, coords, tint, topA, midA) in [
+        (ulPath, ulCoords, uploadTint, isDark ? CGFloat(0.08) : 0.06, isDark ? CGFloat(0.02) : 0.015),
+        (dlPath, dlCoords, downloadTint, isDark ? CGFloat(0.21) : 0.17, isDark ? CGFloat(0.06) : 0.045)
+    ] {
+        if let first = coords.first, let last = coords.last {
+            let fill = path.mutableCopy() ?? CGMutablePath()
+            fill.addLine(to: CGPoint(x: last.x, y: waveRect.minY))
+            fill.addLine(to: CGPoint(x: first.x, y: waveRect.minY))
+            fill.closeSubpath()
+            ctx.saveGState()
+            ctx.addPath(fill)
+            ctx.clip()
+            if let g = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [tint.withAlphaComponent(topA).cgColor, tint.withAlphaComponent(midA).cgColor, tint.withAlphaComponent(0).cgColor] as CFArray,
+                locations: [0, 0.52, 1]
+            ) {
+                ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: waveRect.maxY), end: CGPoint(x: 0, y: waveRect.minY), options: [.drawsBeforeStartLocation])
+            }
+            ctx.restoreGState()
+        }
+    }
+    applyMask(leftRatio: 0.22, rightRatio: 0.06)
+    ctx.endTransparencyLayer()
+
+    // Strokes
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    ctx.saveGState()
+    ctx.addPath(ulPath)
+    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.54 : 0.48).cgColor)
+    ctx.setLineWidth(1.0); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.strokePath()
+    ctx.addPath(dlPath)
+    ctx.setStrokeColor(downloadTint.withAlphaComponent(isDark ? 0.92 : 0.88).cgColor)
+    ctx.setLineWidth(1.35); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.strokePath()
+    ctx.restoreGState()
+    applyMask(leftRatio: 0.22, rightRatio: 0.06)
+    ctx.endTransparencyLayer()
+
+    // 3. Bottom network row: monochrome wifi symbol + Wi-Fi 192.168.1.23 + copy glyph
+    let netMidY = origin.y + 13.0
+    drawSymbol("wifi", pointSize: 11.0, weight: .medium, color: secondaryText, centeredAt: CGPoint(x: origin.x + textInset + 6.0, y: netMidY))
+
+    let netTitle = NSMutableAttributedString(string: "Wi-Fi", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: primaryText])
+    netTitle.append(NSAttributedString(string: "  192.168.1.23", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular), .foregroundColor: secondaryText]))
+    netTitle.draw(at: CGPoint(x: origin.x + textInset + 18.0, y: netMidY - netTitle.size().height * 0.5))
+
+    drawCopyGlyph(origin: CGPoint(x: origin.x + width - textInset - 10.0, y: netMidY - 5.0), color: tertiaryText.cgColor, in: ctx)
+}
+
+func renderHero(theme: HeroTheme, appVersion: String) {
     let widthPt: CGFloat = 760
     let heightPt: CGFloat = 340
     let scale: CGFloat = 2.0
@@ -107,7 +344,7 @@ func renderHero(theme: HeroTheme) {
     ctx.addPath(outerPath)
     ctx.clip()
 
-    // 1. Calm, understated macOS-style gradient backdrop
+    // 1. Calm macOS gradient backdrop
     let cs = CGColorSpaceCreateDeviceRGB()
     if theme.isDark {
         let bgColors = [
@@ -150,17 +387,14 @@ func renderHero(theme: HeroTheme) {
     // 2. macOS Menu Bar
     let menuBarH: CGFloat = 32
     let menuBarY = heightPt - menuBarH
-    let menuBarRect = CGRect(x: 0, y: menuBarY, width: widthPt, height: menuBarH)
-
     ctx.setFillColor(theme.isDark ? makeColor(0.08, 0.10, 0.15, 0.74) : makeColor(1.0, 1.0, 1.0, 0.72))
-    ctx.fill(menuBarRect)
+    ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: menuBarH))
     ctx.setFillColor(theme.isDark ? makeColor(1, 1, 1, 0.09) : makeColor(0, 0, 0, 0.08))
     ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: 0.75))
 
     let barInk: NSColor = theme.isDark ? .white : NSColor(calibratedWhite: 0.08, alpha: 1.0)
     let barMuted: NSColor = theme.isDark ? NSColor(calibratedWhite: 1.0, alpha: 0.88) : NSColor(calibratedWhite: 0.12, alpha: 0.90)
 
-    // Left menu bar items
     drawSymbol("apple.logo", pointSize: 13.5, weight: .medium, color: barInk, centeredAt: CGPoint(x: 24, y: menuBarY + 16.5))
     let leftMenus: [(String, Bool)] = [("Finder", true), ("File", false), ("Edit", false), ("View", false), ("Window", false)]
     var lx: CGFloat = 46
@@ -172,12 +406,8 @@ func renderHero(theme: HeroTheme) {
         lx += sz.width + 18
     }
 
-    // Right menu bar items
     let timeStr = "Tue 09:41"
-    let timeAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-        .foregroundColor: barInk
-    ]
+    let timeAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: barInk]
     let timeSize = NSString(string: timeStr).size(withAttributes: timeAttrs)
     let timeX = widthPt - 18 - timeSize.width
     NSString(string: timeStr).draw(at: CGPoint(x: timeX, y: menuBarY + (menuBarH - timeSize.height) / 2 + 0.5), withAttributes: timeAttrs)
@@ -186,32 +416,25 @@ func renderHero(theme: HeroTheme) {
     drawSymbol("wifi", pointSize: 13.0, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 48, y: menuBarY + 16))
     drawSymbol("battery.100", pointSize: 15.0, weight: .regular, color: barInk, centeredAt: CGPoint(x: timeX - 80, y: menuBarY + 16))
 
-    // Wave status item with active pill highlight
     let waveWidth: CGFloat = 62
     let waveX = timeX - 104 - waveWidth
     let pillX = waveX - 6
     let pillRect = CGRect(x: pillX, y: menuBarY + 3, width: waveWidth + 12, height: menuBarH - 6)
-    let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
     ctx.saveGState()
-    ctx.addPath(pillPath)
+    ctx.addPath(CGPath(roundedRect: pillRect, cornerWidth: 6, cornerHeight: 6, transform: nil))
     ctx.setFillColor(theme.isDark ? makeColor(1, 1, 1, 0.16) : makeColor(0, 0, 0, 0.10))
     ctx.fillPath()
     ctx.restoreGState()
 
-    drawWaveWidget(
-        origin: CGPoint(x: waveX, y: menuBarY + 5),
-        uploadText: "1.24 MB/s",
-        downloadText: "48.6 MB/s",
-        tint: barInk
-    )
+    drawWaveWidget(origin: CGPoint(x: waveX, y: menuBarY + 5), uploadText: "1.24 MB/s", downloadText: "48.6 MB/s", tint: barInk)
 
-    // 3. Expanded Native Dropdown Menu (exact 5pt below menu bar, left-aligned to active pill)
-    let menuW: CGFloat = 228
-    let menuH: CGFloat = 231
-    let menuX = pillX
-    let menuY = menuBarY - 5 - menuH
+    // 3. Expanded Wave v2.0 Native Dropdown Menu (Live Wave Header + 3 clean rows)
+    let menuW: CGFloat = 244
+    let menuH: CGFloat = 210
+    let menuX = min(pillX, widthPt - menuW - 18)
+    let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
-    let menuPath = CGPath(roundedRect: menuRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+    let menuPath = CGPath(roundedRect: menuRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
 
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 32, color: makeColor(0, 0, 0, theme.isDark ? 0.52 : 0.18))
@@ -231,16 +454,29 @@ func renderHero(theme: HeroTheme) {
     let secondaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.48) : NSColor(calibratedWhite: 0.10, alpha: 0.45)
     let chevronColor: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.65) : NSColor(calibratedWhite: 0.15, alpha: 0.65)
     let sepColor = theme.isDark ? makeColor(1, 1, 1, 0.12) : makeColor(0, 0, 0, 0.09)
-
     let menuFont = NSFont.systemFont(ofSize: 13, weight: .regular)
     let previewFont = NSFont.systemFont(ofSize: 12, weight: .regular)
 
-    func drawMenuRow(yCenter: CGFloat, label: String, preview: String? = nil, chevron: Bool = false, checked: Bool = false, shortcut: String? = nil, highlighted: Bool = false) {
+    // Wave Header inside top of main menu
+    drawWaveMenuHeader(origin: CGPoint(x: menuX, y: menuY + menuH - 90), width: menuW, isDark: theme.isDark, in: ctx)
+
+    func drawRow(
+        in rectX: CGFloat,
+        width rectW: CGFloat,
+        textInset: CGFloat,
+        yCenter: CGFloat,
+        label: String,
+        preview: String? = nil,
+        arrowPreview: Bool = false,
+        chevron: Bool = false,
+        checked: Bool = false,
+        shortcut: String? = nil,
+        highlighted: Bool = false
+    ) {
         if highlighted {
-            let hlRect = CGRect(x: menuX + 6, y: yCenter - 13, width: menuW - 12, height: 26)
-            let hlPath = CGPath(roundedRect: hlRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+            let hlRect = CGRect(x: rectX + 6, y: yCenter - 13, width: rectW - 12, height: 26)
             ctx.saveGState()
-            ctx.addPath(hlPath)
+            ctx.addPath(CGPath(roundedRect: hlRect, cornerWidth: 6, cornerHeight: 6, transform: nil))
             ctx.setFillColor(makeColor(0.04, 0.52, 1.0, 0.94))
             ctx.fillPath()
             ctx.restoreGState()
@@ -251,7 +487,7 @@ func renderHero(theme: HeroTheme) {
         let chvColor: NSColor = highlighted ? .white : chevronColor
 
         if checked {
-            drawSymbol("checkmark", pointSize: 10.5, weight: .semibold, color: lblColor, centeredAt: CGPoint(x: menuX + 18, y: yCenter))
+            drawSymbol("checkmark", pointSize: 10.5, weight: .semibold, color: lblColor, centeredAt: CGPoint(x: rectX + 18, y: yCenter))
         }
 
         let attr = NSMutableAttributedString(string: label, attributes: [.font: menuFont, .foregroundColor: lblColor])
@@ -259,53 +495,52 @@ func renderHero(theme: HeroTheme) {
             attr.append(NSAttributedString(string: "  \(preview)", attributes: [.font: previewFont, .foregroundColor: prvColor]))
         }
         let sz = attr.size()
-        attr.draw(at: CGPoint(x: menuX + 30, y: yCenter - sz.height / 2 + 0.5))
+        let textX = rectX + textInset
+        attr.draw(at: CGPoint(x: textX, y: yCenter - sz.height / 2 + 0.5))
+
+        if arrowPreview {
+            let base = textX + sz.width + 10
+            let color = prvColor.cgColor
+            drawClassicVectorArrow(isUp: true, center: CGPoint(x: base, y: yCenter), color: color, scale: 1.12, in: ctx)
+            drawClassicVectorArrow(isUp: false, center: CGPoint(x: base + 9, y: yCenter), color: color, scale: 1.12, in: ctx)
+        }
 
         if chevron {
-            drawSymbol("chevron.right", pointSize: 10, weight: .semibold, color: chvColor, centeredAt: CGPoint(x: menuX + menuW - 18, y: yCenter))
+            drawSymbol("chevron.right", pointSize: 10, weight: .semibold, color: chvColor, centeredAt: CGPoint(x: rectX + rectW - 18, y: yCenter))
         }
         if let shortcut {
             let sAttrs: [NSAttributedString.Key: Any] = [.font: menuFont, .foregroundColor: secondaryText]
             let sSz = NSString(string: shortcut).size(withAttributes: sAttrs)
-            NSString(string: shortcut).draw(at: CGPoint(x: menuX + menuW - 16 - sSz.width, y: yCenter - sSz.height / 2 + 0.5), withAttributes: sAttrs)
+            NSString(string: shortcut).draw(at: CGPoint(x: rectX + rectW - 16 - sSz.width, y: yCenter - sSz.height / 2 + 0.5), withAttributes: sAttrs)
         }
     }
 
-    var rowY = menuY + menuH - 22
-    drawMenuRow(yCenter: rowY, label: "Refresh Interval", preview: "1 s", chevron: true)
+    var rowY = menuY + menuH - 96
+    ctx.setFillColor(sepColor)
+    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
+
+    rowY -= 20
+    let settingsRowY = rowY
+    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Settings", chevron: true, highlighted: true)
+
     rowY -= 27
-    drawMenuRow(yCenter: rowY, label: "Speed Unit", preview: "KB/s", chevron: true)
-    rowY -= 27
-    drawMenuRow(yCenter: rowY, label: "Arrow Style", preview: "↑↓", chevron: true)
-    rowY -= 27
-    drawMenuRow(yCenter: rowY, label: "Interface", preview: "Auto", chevron: true, highlighted: true)
-    let interfaceRowY = rowY
+    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Check for Updates", preview: "v\(appVersion)")
 
     rowY -= 19
     ctx.setFillColor(sepColor)
     ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
 
     rowY -= 19
-    drawMenuRow(yCenter: rowY, label: "Launch at Login", checked: true)
+    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
 
-    rowY -= 27
-    drawMenuRow(yCenter: rowY, label: "Check for Updates…", preview: "v1.1.2")
-
-    rowY -= 19
-    ctx.setFillColor(sepColor)
-    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
-
-    rowY -= 19
-    drawMenuRow(yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
-
-    // 4. Interface Submenu: first row strictly level with the highlighted Interface row
-    let subW: CGFloat = 224
-    let subH: CGFloat = 104
+    // 4. Expanded Settings Submenu (level with Settings row)
+    let subW: CGFloat = 204
+    let subH: CGFloat = 192
     let subFirstRowInset: CGFloat = 21
-    let subX = menuX - subW - 2
-    let subY = interfaceRowY + subFirstRowInset - subH
+    let subX = menuX - subW - 4
+    let subY = settingsRowY + subFirstRowInset - subH
     let subRect = CGRect(x: subX, y: subY, width: subW, height: subH)
-    let subPath = CGPath(roundedRect: subRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+    let subPath = CGPath(roundedRect: subRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
 
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: makeColor(0, 0, 0, theme.isDark ? 0.50 : 0.16))
@@ -321,29 +556,23 @@ func renderHero(theme: HeroTheme) {
     ctx.strokePath()
     ctx.restoreGState()
 
-    var subRowY = interfaceRowY
-    drawSymbol("checkmark", pointSize: 10.5, weight: .semibold, color: primaryText, centeredAt: CGPoint(x: subX + 18, y: subRowY))
-    let autoAttr = NSAttributedString(string: "Automatic (All Physical)", attributes: [.font: menuFont, .foregroundColor: primaryText])
-    autoAttr.draw(at: CGPoint(x: subX + 30, y: subRowY - autoAttr.size().height / 2 + 0.5))
+    var subRowY = settingsRowY
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Refresh", preview: "1s", chevron: true)
+    subRowY -= 26
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Unit", preview: "KB/s", chevron: true)
+    subRowY -= 26
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Display", preview: "Standard", chevron: true)
+    subRowY -= 26
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Arrows", arrowPreview: true, chevron: true)
+    subRowY -= 26
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Interface", preview: "Auto", chevron: true)
 
     subRowY -= 18
     ctx.setFillColor(sepColor)
     ctx.fill(CGRect(x: subX + 14, y: subRowY, width: subW - 28, height: 0.75))
 
-    func drawNicRow(yCenter: CGFloat, name: String, connected: Bool) {
-        let dotColor: NSColor = connected ? .systemGreen : secondaryText
-        let attr = NSMutableAttributedString(
-            string: "● ",
-            attributes: [.foregroundColor: dotColor, .font: NSFont.systemFont(ofSize: 10), .baselineOffset: 1.0]
-        )
-        attr.append(NSAttributedString(string: name, attributes: [.font: menuFont, .foregroundColor: primaryText]))
-        attr.draw(at: CGPoint(x: subX + 30, y: yCenter - attr.size().height / 2 + 0.5))
-    }
-
     subRowY -= 19
-    drawNicRow(yCenter: subRowY, name: "Wi-Fi (en0)", connected: true)
-    subRowY -= 26
-    drawNicRow(yCenter: subRowY, name: "USB LAN (en5)", connected: false)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Open at Login", checked: true)
 
     ctx.restoreGState() // End outer clip
 
@@ -370,8 +599,9 @@ func renderHero(theme: HeroTheme) {
 }
 
 let rootDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+let appVersion = readAppVersion(rootDir: rootDir)
 let assetsDir = rootDir.appendingPathComponent("assets")
 try? FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
 
-renderHero(theme: HeroTheme(isDark: false, outputPath: assetsDir.appendingPathComponent("hero-light.png").path))
-renderHero(theme: HeroTheme(isDark: true, outputPath: assetsDir.appendingPathComponent("hero-dark.png").path))
+renderHero(theme: HeroTheme(isDark: false, outputPath: assetsDir.appendingPathComponent("hero-light.png").path), appVersion: appVersion)
+renderHero(theme: HeroTheme(isDark: true, outputPath: assetsDir.appendingPathComponent("hero-dark.png").path), appVersion: appVersion)

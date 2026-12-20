@@ -22,11 +22,11 @@
 
 ## 功能
 
-- 菜单栏双行 `↑` / `↓` 网速显示，固定宽度（`62pt`）搭配等宽数字，模板模式自动适配浅色与深色菜单栏。
+- 菜单栏双行 `↑` / `↓` 网速显示，支持标准（`62pt`，`KB/s` / `Kbps`）与紧凑（`51pt`，`KB` / `Kb`）两种固定宽度格式，等宽数字、零文字断网态（`—`），模板模式自动适配浅色与深色菜单栏。
 - 仅统计物理硬件网卡流量，在 VPN、代理、TUN 与分流场景（Clash、Surge、Sing-box、WireGuard、Tailscale 等）下不重复计数。
-- 纯 Swift / AppKit 实现，无第三方依赖，无弹窗面板，不记录历史流量，运行期无磁盘写入。
+- 纯 Swift / AppKit 实现，无第三方依赖，无弹窗面板，不写历史数据库，运行期无磁盘写入。
 - 网速无变化时不重绘；息屏自动暂停并归零。
-- 原生下拉菜单设置：刷新间隔（`0.5s` / `1s` / `2s` / `3s`）、单位（`KB/s` / `Kbps`）、箭头样式（`↑↓` / `▲▼`）、指定网卡、开机自动启动与 GitHub Releases 检查更新。
+- 原生下拉菜单顶部内置无边框 Wave 实时头栏（实时上下行速率、仅在菜单展开时绘制的 60 点内存双波浪曲线、悬停查看峰值与时间跨度、点击复制物理网卡局域网 IP），所有低频偏好（刷新间隔、网速单位、显示格式、箭头样式、网络接口与登录时打开）统一收纳至「设置」子菜单，外层保持极简。
 - 跟随系统语言（简体中文 / 英文）。
 
 ## 环境要求
@@ -56,7 +56,7 @@
 <summary>实现细节</summary>
 
 - **流量统计**：通过 `sysctl` 读取 64 位内核计数器（`NET_RT_IFLIST2` / `if_data64`）并复用缓冲区，排除 `utun*`、`lo*`、`bridge*`、`awdl*` 等虚拟网卡，并过滤 1 KB/s 以下的后台底噪。
-- **调度与功耗**：串行 `.utility` QoS 队列、`DispatchSourceTimer` 定时器合并、`NWPathMonitor` 监听网卡变化、`NSWorkspace` 监听息屏与唤醒。
+- **调度与功耗**：串行 `.utility` QoS 队列、`DispatchSourceTimer` 定时器合并、纯事件驱动 `NWPathMonitor` + `SCDynamicStore` 网卡与 IP 变更通知、`NSWorkspace` 监听息屏与唤醒。
 - **开机自启**：基于 `SMAppService.mainApp`。
 
 ```text
@@ -68,6 +68,7 @@ wave/
 │   ├── SpeedFormatter.swift
 │   ├── SettingsStore.swift
 │   ├── StatusBarRenderer.swift
+│   ├── MenuHeaderView.swift
 │   ├── UpdateChecker.swift
 │   └── UpdateWindowController.swift
 ├── Resources/

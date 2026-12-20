@@ -1,11 +1,12 @@
 import Cocoa
 
 private final class GlassCardPanel: NSPanel {
+    var allowsKeyFocus: Bool = true
     var onDismissClick: (() -> Void)?
     var onCancel: (() -> Void)?
 
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeKey: Bool { allowsKeyFocus }
+    override var canBecomeMain: Bool { allowsKeyFocus }
 
     override func cancelOperation(_ sender: Any?) {
         if let onCancel {
@@ -20,6 +21,129 @@ private final class GlassCardPanel: NSPanel {
             onDismissClick()
         } else {
             super.mouseDown(with: event)
+        }
+    }
+}
+
+private final class AdaptiveVisualEffectView: NSVisualEffectView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAdaptiveBorder()
+    }
+
+    override func layout() {
+        super.layout()
+        applyAdaptiveBorder()
+    }
+
+    func applyAdaptiveBorder() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.borderWidth = 0.5
+        layer?.borderColor = (
+            isDark
+                ? NSColor.white.withAlphaComponent(0.18)
+                : NSColor.black.withAlphaComponent(0.10)
+        ).cgColor
+    }
+}
+
+private final class ConcentricNotesContainerView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            layer.backgroundColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.055 : 0.038).cgColor
+            layer.borderWidth = 0.5
+            layer.borderColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.10 : 0.08).cgColor
+        }
+    }
+}
+
+private final class SkipLinkButton: NSButton {
+    private var isHovered = false
+    private let labelText: String
+
+    init(title: String, target: AnyObject?, action: Selector?) {
+        self.labelText = title
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: ceil(base.width) + 16, height: ceil(base.height) + 6)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        attributedTitle = NSAttributedString(
+            string: labelText,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                .foregroundColor: isHovered ? NSColor.labelColor : NSColor.secondaryLabelColor
+            ]
+        )
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered
+                ? NSColor.labelColor.withAlphaComponent(0.07).cgColor
+                : NSColor.clear.cgColor
         }
     }
 }
@@ -43,7 +167,7 @@ final class UpdateWindowController: NSWindowController {
     convenience init() {
         let panel = GlassCardPanel(
             contentRect: NSRect(x: 0, y: 0, width: 260, height: 44),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -117,6 +241,7 @@ final class UpdateWindowController: NSWindowController {
 
         let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: pillHeight * 0.5)
 
+        panel.allowsKeyFocus = false
         panel.isMovableByWindowBackground = false
         panel.onDismissClick = { [weak self] in
             self?.fadeOutAndClose(token: token)
@@ -148,10 +273,13 @@ final class UpdateWindowController: NSWindowController {
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
 
+        let exitOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y + 4)
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.30
+            ctx.duration = 0.26
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
+            panel.animator().setFrameOrigin(exitOrigin)
         }, completionHandler: { [weak self] in
             guard let self, self.presentationToken == token else { return }
             panel.orderOut(nil)
@@ -212,6 +340,7 @@ final class UpdateWindowController: NSWindowController {
 
         let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: 26)
 
+        panel.allowsKeyFocus = true
         panel.isMovableByWindowBackground = true
         panel.onDismissClick = nil
         panel.setContentSize(windowSize)
@@ -281,15 +410,7 @@ final class UpdateWindowController: NSWindowController {
             stack.addArrangedSubview(row)
             stack.setCustomSpacing(10, after: row)
 
-            let skip = NSButton(title: "", target: self, action: #selector(handleSkip))
-            skip.isBordered = false
-            skip.attributedTitle = NSAttributedString(
-                string: L("update.skip"),
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ]
-            )
+            let skip = SkipLinkButton(title: L("update.skip"), target: self, action: #selector(handleSkip))
             stack.addArrangedSubview(skip)
 
         case .error(let message):
@@ -334,21 +455,40 @@ final class UpdateWindowController: NSWindowController {
 
         let cardRect = NSRect(origin: NSPoint(x: pad, y: pad), size: cardSize)
 
-        // Soft, borderless ambient shadow cast from the exact rounded silhouette (zero harsh black rim).
-        let shadowHost = NSView(frame: cardRect)
+        // Soft, borderless ambient shadow strictly outside the glass silhouette:
+        // mask out the glass interior so Liquid Glass refracts the real desktop/windows cleanly without a dark backing.
+        let shadowHost = NSView(frame: NSRect(origin: .zero, size: windowSize))
         shadowHost.wantsLayer = true
-        if let shadowLayer = shadowHost.layer {
+        if let shadowContainer = shadowHost.layer {
+            shadowContainer.backgroundColor = NSColor.clear.cgColor
+
+            let shadowLayer = CALayer()
+            shadowLayer.frame = shadowContainer.bounds
             shadowLayer.backgroundColor = NSColor.clear.cgColor
             shadowLayer.shadowColor = NSColor.black.cgColor
-            shadowLayer.shadowOpacity = 0.24
+            shadowLayer.shadowOpacity = 0.22
             shadowLayer.shadowRadius = 12
             shadowLayer.shadowOffset = CGSize(width: 0, height: -4)
             shadowLayer.shadowPath = CGPath(
-                roundedRect: CGRect(origin: .zero, size: cardSize),
+                roundedRect: cardRect,
                 cornerWidth: cornerRadius,
                 cornerHeight: cornerRadius,
                 transform: nil
             )
+            shadowContainer.addSublayer(shadowLayer)
+
+            let cutoutRect = cardRect.insetBy(dx: 0.5, dy: 0.5)
+            let cutoutRadius = max(0, cornerRadius - 0.5)
+            let maskPath = CGMutablePath()
+            maskPath.addRect(shadowContainer.bounds)
+            maskPath.addRoundedRect(in: cutoutRect, cornerWidth: cutoutRadius, cornerHeight: cutoutRadius)
+
+            let cutoutMask = CAShapeLayer()
+            cutoutMask.frame = shadowContainer.bounds
+            cutoutMask.fillRule = .evenOdd
+            cutoutMask.fillColor = NSColor.black.cgColor
+            cutoutMask.path = maskPath
+            shadowContainer.mask = cutoutMask
         }
         host.addSubview(shadowHost)
 
@@ -361,18 +501,21 @@ final class UpdateWindowController: NSWindowController {
             let glass = NSGlassEffectView(frame: cardRect)
             glass.style = .regular
             glass.cornerRadius = cornerRadius
+            if #available(macOS 27.0, *) {
+                glass.effectIsInteractive = true
+            }
             glass.contentView = inner
             host.addSubview(glass)
         } else {
-            let effect = NSVisualEffectView(frame: cardRect)
+            let effect = AdaptiveVisualEffectView(frame: cardRect)
             effect.material = .hudWindow
             effect.blendingMode = .behindWindow
             effect.state = .active
             effect.wantsLayer = true
             effect.layer?.cornerRadius = cornerRadius
+            effect.layer?.cornerCurve = .continuous
             effect.layer?.masksToBounds = true
-            effect.layer?.borderWidth = 0.5
-            effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            effect.applyAdaptiveBorder()
             effect.addSubview(inner)
             host.addSubview(effect)
         }
@@ -435,7 +578,11 @@ final class UpdateWindowController: NSWindowController {
         )
         str.append(NSAttributedString(
             string: "  →  ",
-            attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.tertiaryLabelColor]
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                .foregroundColor: NSColor.tertiaryLabelColor,
+                .baselineOffset: 0.5
+            ]
         ))
         str.append(NSAttributedString(
             string: "v\(latest)",
@@ -447,7 +594,11 @@ final class UpdateWindowController: NSWindowController {
         return str
     }
 
-    private func makeNotesView(_ notes: String, width: CGFloat) -> NSScrollView {
+    private func makeNotesView(_ notes: String, width: CGFloat) -> NSView {
+        let horizontalInset: CGFloat = 10
+        let verticalInset: CGFloat = 9
+        let contentWidth = max(120, width - horizontalInset * 2)
+
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3.5
         paragraph.paragraphSpacing = 3.5
@@ -462,20 +613,20 @@ final class UpdateWindowController: NSWindowController {
         )
 
         let bounds = attributed.boundingRect(
-            with: NSSize(width: width - 4, height: CGFloat.greatestFiniteMagnitude),
+            with: NSSize(width: contentWidth - 4, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let height = min(116, max(32, ceil(bounds.height) + 4))
+        let scrollHeight = min(116, max(28, ceil(bounds.height) + 4))
 
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        textView.minSize = NSSize(width: width, height: 0)
-        textView.maxSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: scrollHeight))
+        textView.minSize = NSSize(width: contentWidth, height: 0)
+        textView.maxSize = NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
         textView.textContainerInset = .zero
         textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
         textView.textStorage?.setAttributedString(attributed)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -489,8 +640,20 @@ final class UpdateWindowController: NSWindowController {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
-        return scroll
+
+        let box = ConcentricNotesContainerView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(scroll)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: box.topAnchor, constant: verticalInset),
+            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -verticalInset),
+            scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: horizontalInset),
+            scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -horizontalInset),
+            scroll.heightAnchor.constraint(equalToConstant: scrollHeight)
+        ])
+
+        return box
     }
 
     private func makeLargeButtonRow(secondary: NSButton, primary: NSButton) -> NSStackView {

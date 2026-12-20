@@ -30,10 +30,21 @@ enum SpeedFormatter {
     static let noiseFloorBytesPerSec: Double = 1024.0
 
     /// Formats bytes per second into compact menu bar strings using pure Swift integer math.
-    /// Guaranteed <= 9 characters across 0 KB/s ... 999 GB/s so menu bar text never clips.
-    static func formatRate(_ bytesPerSec: Double, mode: SpeedUnitMode = .bytes) -> String {
+    /// Standard mode preserves the exact original format (`KB/s`, `Kbps`, 1023.5 byte rollover).
+    /// Compact mode omits `/s` (`KB`, `MB`, `Kb`, `Mb`) and rolls over at 999.5 for crisp 3-digit visual rhythm.
+    static func formatRate(
+        _ bytesPerSec: Double,
+        mode: SpeedUnitMode = .bytes,
+        displayStyle: DisplayStyle = .standard
+    ) -> String {
+        let compact = (displayStyle == .compact)
         if bytesPerSec < noiseFloorBytesPerSec {
-            return mode == .bytes ? "0 KB/s" : "0 Kbps"
+            switch (mode, compact) {
+            case (.bytes, false): return "0 KB/s"
+            case (.bits, false): return "0 Kbps"
+            case (.bytes, true): return "0 KB"
+            case (.bits, true): return "0 Kb"
+            }
         }
 
         switch mode {
@@ -41,13 +52,17 @@ enum SpeedFormatter {
             let kb = 1024.0
             let mb = kb * 1024.0
             let gb = mb * 1024.0
+            let rollover = compact ? 999.5 : 1023.5
+            let kUnit = compact ? "KB" : "KB/s"
+            let mUnit = compact ? "MB" : "MB/s"
+            let gUnit = compact ? "GB" : "GB/s"
 
-            if bytesPerSec < 1023.5 * kb {
-                return "\(formatCompact(bytesPerSec / kb, allowTwoDecimals: false)) KB/s"
-            } else if bytesPerSec < 1023.5 * mb {
-                return "\(formatCompact(bytesPerSec / mb, allowTwoDecimals: true)) MB/s"
+            if bytesPerSec < rollover * kb {
+                return "\(formatCompact(bytesPerSec / kb, allowTwoDecimals: false)) \(kUnit)"
+            } else if bytesPerSec < rollover * mb {
+                return "\(formatCompact(bytesPerSec / mb, allowTwoDecimals: true)) \(mUnit)"
             } else {
-                return "\(formatCompact(bytesPerSec / gb, allowTwoDecimals: true)) GB/s"
+                return "\(formatCompact(bytesPerSec / gb, allowTwoDecimals: true)) \(gUnit)"
             }
 
         case .bits:
@@ -55,13 +70,16 @@ enum SpeedFormatter {
             let kb = 1000.0
             let mb = kb * 1000.0
             let gb = mb * 1000.0
+            let kUnit = compact ? "Kb" : "Kbps"
+            let mUnit = compact ? "Mb" : "Mbps"
+            let gUnit = compact ? "Gb" : "Gbps"
 
             if bitsPerSec < 999.5 * kb {
-                return "\(formatCompact(bitsPerSec / kb, allowTwoDecimals: false)) Kbps"
+                return "\(formatCompact(bitsPerSec / kb, allowTwoDecimals: false)) \(kUnit)"
             } else if bitsPerSec < 999.5 * mb {
-                return "\(formatCompact(bitsPerSec / mb, allowTwoDecimals: true)) Mbps"
+                return "\(formatCompact(bitsPerSec / mb, allowTwoDecimals: true)) \(mUnit)"
             } else {
-                return "\(formatCompact(bitsPerSec / gb, allowTwoDecimals: true)) Gbps"
+                return "\(formatCompact(bitsPerSec / gb, allowTwoDecimals: true)) \(gUnit)"
             }
         }
     }

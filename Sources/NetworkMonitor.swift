@@ -6,6 +6,7 @@ import Darwin
 struct PhysicalInterfaceInfo: Equatable {
     let bsdName: String
     let displayName: String
+    let isWiFi: Bool
 
     /// Clean label with BSD name, guaranteed never to duplicate "(enX) (enX)".
     var labeledName: String {
@@ -18,9 +19,18 @@ struct PhysicalInterfaceStatus: Equatable {
     let isConnected: Bool
 }
 
+struct ActiveNetworkInfo: Equatable {
+    let isOffline: Bool
+    let isWiFi: Bool
+    let interfaceDisplayName: String?
+    let bsdName: String?
+    let localIPv4: String?
+}
+
 struct SpeedSample {
     let uploadBytesPerSec: Double
     let downloadBytesPerSec: Double
+    let networkInfo: ActiveNetworkInfo
 }
 
 final class NetworkMonitor {
@@ -35,29 +45,68 @@ final class NetworkMonitor {
     private var cachedPhysicalInterfaces: [PhysicalInterfaceInfo] = []
     private var physicalIndexToName: [UInt32: String] = [:]
     private var connectedBSDNames: Set<String> = []
+    private var interfaceIPv4: [String: String] = [:]
+    private var lastActivePhysicalBSDName: String?
     private var sysctlBuffer: [UInt8] = []
     private var pathMonitor: NWPathMonitor?
-    private let dynamicStore: SCDynamicStore?
+    private var dynamicStore: SCDynamicStore?
+    private var onTopologyChange: (() -> Void)?
 
     init() {
-        self.dynamicStore = SCDynamicStoreCreate(nil, "com.wave.monitor" as CFString, nil, nil)
         refreshPhysicalInterfaces()
     }
 
-    /// Starts event-driven network topology monitoring on the caller's serial queue.
-    func startPathMonitoring(on queue: DispatchQueue) {
+    deinit {
         stopPathMonitoring()
+    }
+
+    /// Starts pure event-driven network & IP monitoring (NWPathMonitor + SCDynamicStore) on the caller's serial queue.
+    func startPathMonitoring(on queue: DispatchQueue, onChange: (() -> Void)? = nil) {
+        stopPathMonitoring()
+        onTopologyChange = onChange
+
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
-            self?.refreshPhysicalInterfaces()
+            guard let self else { return }
+            self.refreshPhysicalInterfaces()
+            self.onTopologyChange?()
         }
         monitor.start(queue: queue)
         pathMonitor = monitor
+
+        var context = SCDynamicStoreContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let callback: SCDynamicStoreCallBack = { _, _, info in
+            guard let info else { return }
+            let monitor = Unmanaged<NetworkMonitor>.fromOpaque(info).takeUnretainedValue()
+            monitor.refreshConnectionState()
+            monitor.onTopologyChange?()
+        }
+        if let store = SCDynamicStoreCreate(nil, "com.wave.monitor" as CFString, callback, &context) {
+            let patterns = [
+                "State:/Network/Interface/.*/IPv4",
+                "State:/Network/Interface/.*/IPv6"
+            ] as CFArray
+            SCDynamicStoreSetNotificationKeys(store, nil, patterns)
+            SCDynamicStoreSetDispatchQueue(store, queue)
+            dynamicStore = store
+        }
+        refreshPhysicalInterfaces()
     }
 
     func stopPathMonitoring() {
         pathMonitor?.cancel()
         pathMonitor = nil
+        if let store = dynamicStore {
+            SCDynamicStoreSetDispatchQueue(store, nil)
+            dynamicStore = nil
+        }
+        onTopologyChange = nil
     }
 
     /// Explicitly discards prior counters and timestamps (e.g., on system wake).
@@ -108,13 +157,14 @@ final class NetworkMonitor {
 
                 guard seenBSDNames.insert(bsdName).inserted else { continue }
 
+                let isWiFi = CFEqual(type, kSCNetworkInterfaceTypeIEEE80211)
                 let cleanedName = cleanDisplayName(rawLocalized, bsdName: bsdName)
-                result.append(PhysicalInterfaceInfo(bsdName: bsdName, displayName: cleanedName))
+                result.append(PhysicalInterfaceInfo(bsdName: bsdName, displayName: cleanedName, isWiFi: isWiFi))
             }
         }
 
         if result.isEmpty {
-            result = [PhysicalInterfaceInfo(bsdName: "en0", displayName: "Wi-Fi")]
+            result = [PhysicalInterfaceInfo(bsdName: "en0", displayName: "Wi-Fi", isWiFi: true)]
         }
 
         cachedPhysicalInterfaces = result
@@ -152,33 +202,91 @@ final class NetworkMonitor {
 
     private func refreshConnectionState() {
         var connected: Set<String> = []
+        var ipv4Map: [String: String] = [:]
         for info in cachedPhysicalInterfaces {
-            if hasAssignedIPAddress(bsdName: info.bsdName) {
+            let (isConnected, ipv4) = inspectInterfaceAddresses(bsdName: info.bsdName)
+            if isConnected {
                 connected.insert(info.bsdName)
+            }
+            if let ipv4 {
+                ipv4Map[info.bsdName] = ipv4
             }
         }
         connectedBSDNames = connected
+        interfaceIPv4 = ipv4Map
     }
 
-    private func hasAssignedIPAddress(bsdName: String) -> Bool {
-        guard let store = dynamicStore else { return false }
-        for proto in ["IPv4", "IPv6"] {
-            let key = "State:/Network/Interface/\(bsdName)/\(proto)" as CFString
-            if let dict = SCDynamicStoreCopyValue(store, key) as? [String: Any],
-               let addresses = dict["Addresses"] as? [String],
-               !addresses.isEmpty {
-                if proto == "IPv4" {
-                    if addresses.contains(where: { !$0.hasPrefix("169.254.") }) {
-                        return true
-                    }
-                } else {
-                    if addresses.contains(where: { !$0.lowercased().hasPrefix("fe80:") }) {
-                        return true
-                    }
-                }
-            }
+    private func inspectInterfaceAddresses(bsdName: String) -> (isConnected: Bool, ipv4: String?) {
+        guard let store = dynamicStore ?? SCDynamicStoreCreate(nil, "com.wave.monitor.query" as CFString, nil, nil) else {
+            return (false, nil)
         }
-        return false
+
+        var routableIPv4: String?
+        let ipv4Key = "State:/Network/Interface/\(bsdName)/IPv4" as CFString
+        if let dict = SCDynamicStoreCopyValue(store, ipv4Key) as? [String: Any],
+           let addresses = dict["Addresses"] as? [String] {
+            routableIPv4 = addresses.first(where: { !$0.hasPrefix("169.254.") })
+        }
+
+        if let routableIPv4 {
+            return (true, routableIPv4)
+        }
+
+        let ipv6Key = "State:/Network/Interface/\(bsdName)/IPv6" as CFString
+        if let dict = SCDynamicStoreCopyValue(store, ipv6Key) as? [String: Any],
+           let addresses = dict["Addresses"] as? [String],
+           addresses.contains(where: { !$0.lowercased().hasPrefix("fe80:") }) {
+            return (true, nil)
+        }
+
+        return (false, nil)
+    }
+
+    /// Resolves active physical interface & LAN IPv4 (strictly physical hardware; never TUN/VPN virtual IPs).
+    func activeNetworkInfo(onlyInterfaceBSDName: String? = nil) -> ActiveNetworkInfo {
+        let selectedFilter = (onlyInterfaceBSDName?.isEmpty == false) ? onlyInterfaceBSDName : nil
+
+        if let selected = selectedFilter {
+            let info = cachedPhysicalInterfaces.first(where: { $0.bsdName == selected })
+            let isConnected = connectedBSDNames.contains(selected)
+            return ActiveNetworkInfo(
+                isOffline: !isConnected,
+                isWiFi: info?.isWiFi ?? false,
+                interfaceDisplayName: info?.displayName ?? selected,
+                bsdName: selected,
+                localIPv4: isConnected ? interfaceIPv4[selected] : nil
+            )
+        }
+
+        let connected = cachedPhysicalInterfaces.filter { connectedBSDNames.contains($0.bsdName) }
+        guard !connected.isEmpty else {
+            return ActiveNetworkInfo(
+                isOffline: true,
+                isWiFi: true,
+                interfaceDisplayName: nil,
+                bsdName: nil,
+                localIPv4: nil
+            )
+        }
+
+        // Prefer the physical interface that most recently carried traffic, then one with an IPv4 address.
+        let preferred: PhysicalInterfaceInfo
+        if let activeBSD = lastActivePhysicalBSDName,
+           let match = connected.first(where: { $0.bsdName == activeBSD }) {
+            preferred = match
+        } else if let withIPv4 = connected.first(where: { interfaceIPv4[$0.bsdName] != nil }) {
+            preferred = withIPv4
+        } else {
+            preferred = connected[0]
+        }
+
+        return ActiveNetworkInfo(
+            isOffline: false,
+            isWiFi: preferred.isWiFi,
+            interfaceDisplayName: preferred.displayName,
+            bsdName: preferred.bsdName,
+            localIPv4: interfaceIPv4[preferred.bsdName]
+        )
     }
 
     /// Read-only snapshot of current physical interfaces and their connection state.
@@ -208,7 +316,8 @@ final class NetworkMonitor {
             lastSampleInstant = now
             return SpeedSample(
                 uploadBytesPerSec: 0,
-                downloadBytesPerSec: 0
+                downloadBytesPerSec: 0,
+                networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
             )
         }
 
@@ -220,7 +329,8 @@ final class NetworkMonitor {
             lastSampleInstant = now
             return SpeedSample(
                 uploadBytesPerSec: 0,
-                downloadBytesPerSec: 0
+                downloadBytesPerSec: 0,
+                networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
             )
         }
 
@@ -237,18 +347,26 @@ final class NetworkMonitor {
                 }
             }
         } else {
+            var dominantBSD: String?
+            var dominantBytes: UInt64 = 0
             for info in cachedPhysicalInterfaces {
                 let name = info.bsdName
                 guard let curr = currentCounters[name],
                       let prev = previousCounters[name] else {
                     continue
                 }
-                if curr.inBytes >= prev.inBytes {
-                    totalDeltaIn &+= (curr.inBytes - prev.inBytes)
+                let dIn = curr.inBytes >= prev.inBytes ? (curr.inBytes - prev.inBytes) : 0
+                let dOut = curr.outBytes >= prev.outBytes ? (curr.outBytes - prev.outBytes) : 0
+                totalDeltaIn &+= dIn
+                totalDeltaOut &+= dOut
+                let combined = dIn &+ dOut
+                if combined > dominantBytes && connectedBSDNames.contains(name) {
+                    dominantBytes = combined
+                    dominantBSD = name
                 }
-                if curr.outBytes >= prev.outBytes {
-                    totalDeltaOut &+= (curr.outBytes - prev.outBytes)
-                }
+            }
+            if let dominantBSD, dominantBytes > 0 {
+                lastActivePhysicalBSDName = dominantBSD
             }
         }
 
@@ -257,7 +375,8 @@ final class NetworkMonitor {
 
         return SpeedSample(
             uploadBytesPerSec: Double(totalDeltaOut) / dt,
-            downloadBytesPerSec: Double(totalDeltaIn) / dt
+            downloadBytesPerSec: Double(totalDeltaIn) / dt,
+            networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
         )
     }
 

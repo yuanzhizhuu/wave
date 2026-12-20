@@ -33,39 +33,88 @@ func drawWaveWidget(
     ctx.scaleBy(x: scale, y: scale)
 
     let itemWidth: CGFloat = 62
+    let itemHeight: CGFloat = 22
+    let midY = itemHeight * 0.5
+    let rowSpread: CGFloat = 5.0
+    let topCenterY = midY + rowSpread
+    let bottomCenterY = midY - rowSpread
+
+    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
+    let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
+
     let rightParagraph = NSMutableParagraphStyle()
     rightParagraph.alignment = .right
     rightParagraph.lineBreakMode = .byClipping
 
+    let leftParagraph = NSMutableParagraphStyle()
+    leftParagraph.alignment = .left
+    leftParagraph.lineBreakMode = .byClipping
+
     let valueAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold),
+        .font: valueFont,
         .foregroundColor: tint,
         .paragraphStyle: rightParagraph
     ]
     let unitAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 8.0, weight: .medium),
+        .font: unitFont,
         .foregroundColor: tint.withAlphaComponent(0.72),
-        .paragraphStyle: rightParagraph
+        .paragraphStyle: leftParagraph
     ]
 
-    func formatted(_ text: String) -> NSAttributedString {
-        guard let idx = text.firstIndex(of: " ") else {
-            return NSAttributedString(string: text, attributes: valueAttrs)
+    let arrowCenterX: CGFloat = 5.0
+    let valueX: CGFloat = 9.0
+    let unitX: CGFloat = 38.5
+    let columnGap: CGFloat = 2.0
+    let valueWidth = unitX - columnGap - valueX
+    let unitWidth = itemWidth - unitX
+
+    func drawRow(_ text: String, centerY: CGFloat) {
+        let boxHeight: CGFloat = 11.0
+        let baselineY = centerY - valueFont.capHeight * 0.5
+        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        let value = parts.first ?? text
+        let unit = parts.count > 1 ? parts[1] : ""
+
+        NSAttributedString(string: value, attributes: valueAttrs).draw(
+            in: NSRect(x: valueX, y: baselineY + valueFont.ascender - boxHeight, width: valueWidth, height: boxHeight)
+        )
+        if !unit.isEmpty {
+            NSAttributedString(string: unit, attributes: unitAttrs).draw(
+                in: NSRect(x: unitX, y: baselineY + unitFont.ascender - boxHeight, width: unitWidth, height: boxHeight)
+            )
         }
-        let r = NSMutableAttributedString(string: String(text[..<idx]), attributes: valueAttrs)
-        r.append(NSAttributedString(string: String(text[idx...]), attributes: unitAttrs))
-        return r
     }
 
-    drawSymbol("arrow.up", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 15.8))
-    drawSymbol("arrow.down", pointSize: 6.8, weight: .semibold, color: tint, centeredAt: CGPoint(x: 5.0, y: 5.4))
+    func drawClassicVectorArrow(isUp: Bool, center: CGPoint) {
+        ctx.saveGState()
+        let sign: CGFloat = isUp ? 1.0 : -1.0
+        let halfH: CGFloat = 3.0
+        let wingW: CGFloat = 2.45
+        let wingDrop: CGFloat = 2.35
+        let tipY = center.y + sign * halfH
+        let tailY = center.y - sign * halfH
 
-    formatted(uploadText).draw(
-        in: NSRect(x: 9.5, y: 10.75, width: itemWidth - 11.0, height: 11.0)
-    )
-    formatted(downloadText).draw(
-        in: NSRect(x: 9.5, y: 0.25, width: itemWidth - 11.0, height: 11.0)
-    )
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: center.x, y: tailY))
+        path.addLine(to: CGPoint(x: center.x, y: tipY))
+        path.move(to: CGPoint(x: center.x - wingW, y: tipY - sign * wingDrop))
+        path.addLine(to: CGPoint(x: center.x, y: tipY))
+        path.addLine(to: CGPoint(x: center.x + wingW, y: tipY - sign * wingDrop))
+
+        ctx.addPath(path)
+        ctx.setStrokeColor(tint.withAlphaComponent(0.92).cgColor)
+        ctx.setLineWidth(1.15)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    drawClassicVectorArrow(isUp: true, center: CGPoint(x: arrowCenterX, y: topCenterY))
+    drawClassicVectorArrow(isUp: false, center: CGPoint(x: arrowCenterX, y: bottomCenterY))
+
+    drawRow(uploadText, centerY: topCenterY)
+    drawRow(downloadText, centerY: bottomCenterY)
 
     ctx.restoreGState()
 }
@@ -249,7 +298,7 @@ let hintAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
     .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.45)
 ]
-let hintStr = "LIVE MENU BAR · 62PT FIXED WIDTH"
+let hintStr = "LIVE WAVE · STANDARD & COMPACT"
 let hsz = NSString(string: hintStr).size(withAttributes: hintAttrs)
 NSString(string: hintStr).draw(at: CGPoint(x: barX + (barW - hsz.width) / 2, y: barY - 22), withAttributes: hintAttrs)
 

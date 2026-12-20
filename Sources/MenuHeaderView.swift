@@ -1,0 +1,908 @@
+import Cocoa
+
+struct SpeedHistoryPoint {
+    let uploadBytesPerSec: Double
+    let downloadBytesPerSec: Double
+}
+
+struct MenuHeaderSnapshot {
+    let history: [SpeedHistoryPoint]
+    let currentUploadBytesPerSec: Double
+    let currentDownloadBytesPerSec: Double
+    let windowSeconds: TimeInterval
+    let networkInfo: ActiveNetworkInfo
+    let unitMode: SpeedUnitMode
+    let arrowStyle: ArrowStyle
+}
+
+/// Fixed-capacity in-memory ring buffer for the last N speed samples (zero disk writes).
+struct SpeedHistoryBuffer {
+    let capacity: Int
+    private var storage: [SpeedHistoryPoint]
+    private var writeIndex: Int = 0
+    private var count: Int = 0
+
+    init(capacity: Int = 60) {
+        self.capacity = max(2, capacity)
+        self.storage = Array(
+            repeating: SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0),
+            count: max(2, capacity)
+        )
+    }
+
+    mutating func append(upload: Double, download: Double) {
+        storage[writeIndex] = SpeedHistoryPoint(
+            uploadBytesPerSec: max(0, upload),
+            downloadBytesPerSec: max(0, download)
+        )
+        writeIndex = (writeIndex + 1) % capacity
+        if count < capacity {
+            count += 1
+        }
+    }
+
+    mutating func clear() {
+        for i in 0..<capacity {
+            storage[i] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0)
+        }
+        writeIndex = 0
+        count = 0
+    }
+
+    /// Returns a chronological slice of length `capacity`, left-padded with zeros until full.
+    func chronologicalPoints() -> [SpeedHistoryPoint] {
+        var result = Array(
+            repeating: SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0),
+            count: capacity
+        )
+        let padCount = capacity - count
+        let start = (count < capacity) ? 0 : writeIndex
+        for i in 0..<count {
+            result[padCount + i] = storage[(start + i) % capacity]
+        }
+        return result
+    }
+}
+
+/// Restrained Apple-native palette: Glacier Blue for Download (protagonist), Silver Mist for Upload (supporting).
+private enum WavePalette {
+    static func downloadColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.369, green: 0.620, blue: 0.961, alpha: 1.0) // #5E9EF5
+            : NSColor(srgbRed: 0.180, green: 0.482, blue: 0.910, alpha: 1.0) // #2E7BE8
+    }
+
+    static func uploadColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.659, green: 0.690, blue: 0.745, alpha: 1.0) // #A8B0BE
+            : NSColor(srgbRed: 0.424, green: 0.463, blue: 0.529, alpha: 1.0) // #6C7687
+    }
+}
+
+/// Live colored-arrow speed readout layer drawn inside the top strip.
+private final class LiveSpeedContentView: NSView {
+    private var uploadText: String = "0 KB/s"
+    private var downloadText: String = "0 KB/s"
+    private var isUploadActive: Bool = false
+    private var isDownloadActive: Bool = false
+    private var isOffline: Bool = false
+    private var arrowStyle: ArrowStyle = .arrow
+
+    func update(
+        uploadBytesPerSec: Double,
+        downloadBytesPerSec: Double,
+        isOffline: Bool,
+        unitMode: SpeedUnitMode,
+        arrowStyle: ArrowStyle
+    ) {
+        let nextUp = isOffline ? "—" : SpeedFormatter.formatRate(uploadBytesPerSec, mode: unitMode, displayStyle: .standard)
+        let nextDown = isOffline ? "—" : SpeedFormatter.formatRate(downloadBytesPerSec, mode: unitMode, displayStyle: .standard)
+        let nextUpActive = !isOffline && uploadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
+        let nextDownActive = !isOffline && downloadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
+
+        if nextUp != uploadText || nextDown != downloadText ||
+            nextUpActive != isUploadActive || nextDownActive != isDownloadActive ||
+            isOffline != self.isOffline || arrowStyle != self.arrowStyle {
+            uploadText = nextUp
+            downloadText = nextDown
+            isUploadActive = nextUpActive
+            isDownloadActive = nextDownActive
+            self.isOffline = isOffline
+            self.arrowStyle = arrowStyle
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let uploadTint = WavePalette.uploadColor(isDark: isDark)
+        let downloadTint = WavePalette.downloadColor(isDark: isDark)
+
+        let midY = bounds.height * 0.5
+        let arrowScale: CGFloat = (arrowStyle == .arrow) ? 1.15 : 1.18
+        let arrowTextGap: CGFloat = 6.0
+        let groupGap: CGFloat = 13.0
+
+        var cursorX: CGFloat = 3.5
+
+        // Upload vector arrow (silver mist)
+        let upArrowAlpha: CGFloat = isOffline ? 0.30 : (isUploadActive ? 0.85 : 0.55)
+        ctx.saveGState()
+        ctx.translateBy(x: cursorX, y: midY)
+        ctx.scaleBy(x: arrowScale, y: arrowScale)
+        StatusBarRenderer.drawArrow(
+            style: arrowStyle,
+            isUp: true,
+            center: .zero,
+            color: uploadTint.withAlphaComponent(upArrowAlpha).cgColor,
+            in: ctx
+        )
+        ctx.restoreGState()
+        cursorX += arrowTextGap
+
+        let upColor: NSColor = isOffline ? .tertiaryLabelColor : (isUploadActive ? .labelColor : .secondaryLabelColor)
+        let upStr = NSAttributedString(
+            string: uploadText,
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: isUploadActive ? .medium : .regular),
+                .foregroundColor: upColor
+            ]
+        )
+        let upSize = upStr.size()
+        upStr.draw(at: NSPoint(x: cursorX, y: midY - upSize.height * 0.5))
+        cursorX += upSize.width + groupGap
+
+        // Download vector arrow (glacier blue)
+        let downArrowAlpha: CGFloat = isOffline ? 0.30 : (isDownloadActive ? 1.0 : 0.78)
+        ctx.saveGState()
+        ctx.translateBy(x: cursorX, y: midY)
+        ctx.scaleBy(x: arrowScale, y: arrowScale)
+        StatusBarRenderer.drawArrow(
+            style: arrowStyle,
+            isUp: false,
+            center: .zero,
+            color: downloadTint.withAlphaComponent(downArrowAlpha).cgColor,
+            in: ctx
+        )
+        ctx.restoreGState()
+        cursorX += arrowTextGap
+
+        let downColor: NSColor = isOffline ? .tertiaryLabelColor : (isDownloadActive ? .labelColor : .secondaryLabelColor)
+        let downStr = NSAttributedString(
+            string: downloadText,
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: isDownloadActive ? .medium : .regular),
+                .foregroundColor: downColor
+            ]
+        )
+        let downSize = downStr.size()
+        downStr.draw(at: NSPoint(x: cursorX, y: midY - downSize.height * 0.5))
+    }
+}
+
+/// Top strip that displays live speeds at rest and gracefully cross-fades to "峰值 xx KB/s · 2 分钟" on wave hover.
+private final class TopStatusStripView: NSView {
+    private let liveView = LiveSpeedContentView()
+    private let hoverCaptionLabel = NSTextField(labelWithString: "")
+    private var showingCaption = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        liveView.wantsLayer = true
+        liveView.autoresizingMask = [.width, .height]
+        addSubview(liveView)
+
+        hoverCaptionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        hoverCaptionLabel.textColor = .secondaryLabelColor
+        hoverCaptionLabel.alignment = .left
+        hoverCaptionLabel.lineBreakMode = .byTruncatingTail
+        hoverCaptionLabel.wantsLayer = true
+        hoverCaptionLabel.alphaValue = 0
+        addSubview(hoverCaptionLabel)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        liveView.frame = bounds
+        let size = hoverCaptionLabel.fittingSize
+        hoverCaptionLabel.frame = NSRect(
+            x: 0,
+            y: (bounds.height - size.height) * 0.5,
+            width: bounds.width,
+            height: size.height
+        )
+    }
+
+    func update(
+        uploadBytesPerSec: Double,
+        downloadBytesPerSec: Double,
+        peakBytesPerSec: Double,
+        windowSeconds: TimeInterval,
+        isOffline: Bool,
+        unitMode: SpeedUnitMode,
+        arrowStyle: ArrowStyle
+    ) {
+        liveView.update(
+            uploadBytesPerSec: uploadBytesPerSec,
+            downloadBytesPerSec: downloadBytesPerSec,
+            isOffline: isOffline,
+            unitMode: unitMode,
+            arrowStyle: arrowStyle
+        )
+
+        let span = Self.formatWindowSpan(windowSeconds)
+        if peakBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec {
+            let formattedPeak = SpeedFormatter.formatRate(peakBytesPerSec, mode: unitMode, displayStyle: .standard)
+            hoverCaptionLabel.stringValue = "\(L("header.peak")) \(formattedPeak) · \(span)"
+        } else {
+            hoverCaptionLabel.stringValue = span
+        }
+        needsLayout = true
+    }
+
+    func setShowingHoverCaption(_ show: Bool, animated: Bool) {
+        guard show != showingCaption else { return }
+        showingCaption = show
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.15
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                liveView.animator().alphaValue = show ? 0.0 : 1.0
+                hoverCaptionLabel.animator().alphaValue = show ? 1.0 : 0.0
+            }
+        } else {
+            liveView.alphaValue = show ? 0.0 : 1.0
+            hoverCaptionLabel.alphaValue = show ? 1.0 : 0.0
+        }
+    }
+
+    func resetTransientState() {
+        showingCaption = false
+        liveView.alphaValue = 1.0
+        hoverCaptionLabel.alphaValue = 0.0
+    }
+
+    private static func formatWindowSpan(_ seconds: TimeInterval) -> String {
+        let total = max(1, Int(seconds.rounded()))
+        if total >= 60 && total % 60 == 0 {
+            return String(format: L("header.span_minutes"), total / 60)
+        }
+        return String(format: L("header.span_seconds"), total)
+    }
+}
+
+/// Borderless dual-wave sparkline floating directly on macOS Liquid Glass:
+/// flat idle floor softens into whisper mist while crests rise in crisp Glacier Blue (no scrubber dot, no inner box).
+private final class WaveSparklineView: NSView {
+    var onHoverChange: ((Bool) -> Void)?
+
+    private var points: [SpeedHistoryPoint] = []
+    private var isHovered = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(points: [SpeedHistoryPoint]) {
+        self.points = points
+        needsDisplay = true
+    }
+
+    func resetTransientState() {
+        if isHovered {
+            isHovered = false
+            onHoverChange?(false)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !isHovered else { return }
+        isHovered = true
+        onHoverChange?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard isHovered else { return }
+        isHovered = false
+        onHoverChange?(false)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let downloadTint = WavePalette.downloadColor(isDark: isDark)
+        let uploadTint = WavePalette.uploadColor(isDark: isDark)
+
+        let plotLeft: CGFloat = 2.0
+        let plotRight: CGFloat = bounds.width - 2.0
+        let plotBottom: CGFloat = 2.5
+        let plotTop: CGFloat = bounds.height - 2.5
+        let plotHeight = max(10.0, plotTop - plotBottom)
+
+        var peak: Double = 0
+        for p in points {
+            if p.downloadBytesPerSec > peak { peak = p.downloadBytesPerSec }
+            if p.uploadBytesPerSec > peak { peak = p.uploadBytesPerSec }
+        }
+
+        if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
+            // Whisper-quiet hairline resting directly on the glass when completely idle
+            let baselineY = plotBottom + 0.5
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            let idlePath = CGMutablePath()
+            idlePath.move(to: CGPoint(x: plotLeft, y: baselineY))
+            idlePath.addLine(to: CGPoint(x: plotRight, y: baselineY))
+            ctx.addPath(idlePath)
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.11 : 0.08).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.strokePath()
+            applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.18, rightFadeRatio: 0.14)
+            ctx.endTransparencyLayer()
+            return
+        }
+
+        // 4 KB/s floor lets everyday browsing ripples fill the compact 34pt wave canvas naturally without a bald forehead.
+        let scaleMax = max(peak, 4.0 * 1024.0) * 1.12
+        let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
+
+        var maxUploadY = plotBottom
+        var maxDownloadY = plotBottom
+
+        let uploadCoords: [CGPoint] = points.enumerated().map { idx, p in
+            let normalized = CGFloat(min(1.0, p.uploadBytesPerSec / scaleMax))
+            let y = plotBottom + normalized * plotHeight
+            if y > maxUploadY { maxUploadY = y }
+            return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
+        }
+
+        let downloadCoords: [CGPoint] = points.enumerated().map { idx, p in
+            let normalized = CGFloat(min(1.0, p.downloadBytesPerSec / scaleMax))
+            let y = plotBottom + normalized * plotHeight
+            if y > maxDownloadY { maxDownloadY = y }
+            return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
+        }
+
+        let uploadPath = buildSmoothPath(coords: uploadCoords)
+        let downloadPath = buildSmoothPath(coords: downloadCoords)
+
+        // Pass 1: Soft translucent area fills with horizontal edge fade
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        drawWaveFill(
+            strokePath: uploadPath,
+            coords: uploadCoords,
+            crestY: max(maxUploadY, plotBottom + 6.0),
+            baseY: 0,
+            color: uploadTint,
+            topAlpha: isDark ? 0.08 : 0.06,
+            midAlpha: isDark ? 0.02 : 0.015,
+            in: ctx
+        )
+        drawWaveFill(
+            strokePath: downloadPath,
+            coords: downloadCoords,
+            crestY: max(maxDownloadY, plotBottom + 6.0),
+            baseY: 0,
+            color: downloadTint,
+            topAlpha: isDark ? 0.21 : 0.17,
+            midAlpha: isDark ? 0.06 : 0.045,
+            in: ctx
+        )
+        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
+        ctx.endTransparencyLayer()
+
+        // Pass 2: Wave strokes softened along the flat y=0 floor so idle stretches whisper instead of looking like a progress bar
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        drawWaveStroke(
+            path: uploadPath,
+            color: uploadTint.withAlphaComponent(isDark ? 0.54 : 0.48),
+            lineWidth: 1.0,
+            in: ctx
+        )
+        drawWaveStroke(
+            path: downloadPath,
+            color: downloadTint.withAlphaComponent(isDark ? 0.92 : 0.88),
+            lineWidth: 1.35,
+            in: ctx
+        )
+        applyFloorQuietFade(in: ctx, floorY: plotBottom, fullBrightY: plotBottom + 5.5, floorAlpha: 0.20)
+        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
+        ctx.endTransparencyLayer()
+    }
+
+    private func applyHorizontalEdgeFade(in ctx: CGContext, leftFadeRatio: CGFloat, rightFadeRatio: CGFloat) {
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationIn)
+        let clear = NSColor.white.withAlphaComponent(0.0).cgColor
+        let solid = NSColor.white.withAlphaComponent(1.0).cgColor
+
+        let colors: [CGColor]
+        let locations: [CGFloat]
+        if rightFadeRatio > 0 {
+            colors = [clear, solid, solid, clear]
+            locations = [0.0, leftFadeRatio, max(leftFadeRatio, 1.0 - rightFadeRatio), 1.0]
+        } else {
+            colors = [clear, solid, solid]
+            locations = [0.0, leftFadeRatio, 1.0]
+        }
+
+        if let mask = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: colors as CFArray,
+            locations: locations
+        ) {
+            ctx.drawLinearGradient(
+                mask,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: bounds.width, y: 0),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    private func applyFloorQuietFade(in ctx: CGContext, floorY: CGFloat, fullBrightY: CGFloat, floorAlpha: CGFloat) {
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationIn)
+        let floorColor = NSColor.white.withAlphaComponent(floorAlpha).cgColor
+        let fullColor = NSColor.white.withAlphaComponent(1.0).cgColor
+        if let mask = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [floorColor, fullColor] as CFArray,
+            locations: [0.0, 1.0]
+        ) {
+            ctx.drawLinearGradient(
+                mask,
+                start: CGPoint(x: 0, y: floorY),
+                end: CGPoint(x: 0, y: fullBrightY),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    /// Monotone cubic Hermite spline (Fritsch-Carlson) for silky waves with zero overshoot or ringing.
+    private func buildSmoothPath(coords: [CGPoint]) -> CGMutablePath {
+        let path = CGMutablePath()
+        guard coords.count >= 2 else { return path }
+        let n = coords.count
+
+        var deltas = [CGFloat](repeating: 0, count: n - 1)
+        var slopes = [CGFloat](repeating: 0, count: n)
+
+        for i in 0..<(n - 1) {
+            let dx = coords[i + 1].x - coords[i].x
+            deltas[i] = dx > 0 ? (coords[i + 1].y - coords[i].y) / dx : 0
+        }
+
+        slopes[0] = deltas[0]
+        slopes[n - 1] = deltas[n - 2]
+        for i in 1..<(n - 1) {
+            if deltas[i - 1] * deltas[i] <= 0 {
+                slopes[i] = 0
+            } else {
+                slopes[i] = (deltas[i - 1] + deltas[i]) * 0.5
+            }
+        }
+
+        for i in 0..<(n - 1) {
+            if abs(deltas[i]) < 1e-6 {
+                slopes[i] = 0
+                slopes[i + 1] = 0
+            } else {
+                let a = slopes[i] / deltas[i]
+                let b = slopes[i + 1] / deltas[i]
+                let sq = a * a + b * b
+                if sq > 9.0 {
+                    let t = 3.0 / sqrt(sq)
+                    slopes[i] = t * a * deltas[i]
+                    slopes[i + 1] = t * b * deltas[i]
+                }
+            }
+        }
+
+        path.move(to: coords[0])
+        for i in 0..<(n - 1) {
+            let p0 = coords[i]
+            let p1 = coords[i + 1]
+            let dx = (p1.x - p0.x) / 3.0
+            let cp1 = CGPoint(x: p0.x + dx, y: p0.y + slopes[i] * dx)
+            let cp2 = CGPoint(x: p1.x - dx, y: p1.y - slopes[i + 1] * dx)
+            path.addCurve(to: p1, control1: cp1, control2: cp2)
+        }
+        return path
+    }
+
+    private func drawWaveFill(
+        strokePath: CGMutablePath,
+        coords: [CGPoint],
+        crestY: CGFloat,
+        baseY: CGFloat,
+        color: NSColor,
+        topAlpha: CGFloat,
+        midAlpha: CGFloat,
+        in ctx: CGContext
+    ) {
+        guard let first = coords.first, let last = coords.last else { return }
+        let fillPath = strokePath.mutableCopy() ?? CGMutablePath()
+        fillPath.addLine(to: CGPoint(x: last.x, y: baseY))
+        fillPath.addLine(to: CGPoint(x: first.x, y: baseY))
+        fillPath.closeSubpath()
+
+        let topFill = color.withAlphaComponent(topAlpha).cgColor
+        let midFill = color.withAlphaComponent(midAlpha).cgColor
+        let bottomFill = color.withAlphaComponent(0.0).cgColor
+
+        ctx.saveGState()
+        ctx.addPath(fillPath)
+        ctx.clip()
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [topFill, midFill, bottomFill] as CFArray,
+            locations: [0.0, 0.52, 1.0]
+        ) {
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: crestY),
+                end: CGPoint(x: 0, y: baseY),
+                options: [.drawsBeforeStartLocation]
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawWaveStroke(path: CGMutablePath, color: NSColor, lineWidth: CGFloat, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(lineWidth)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+/// Interactive row showing monochrome native SF Symbol + physical interface name + LAN IPv4 with click-to-copy.
+private final class NetworkIdentityRowView: NSView {
+    private var networkInfo = ActiveNetworkInfo(
+        isOffline: false,
+        isWiFi: true,
+        interfaceDisplayName: nil,
+        bsdName: nil,
+        localIPv4: nil
+    )
+    private var isHovered = false
+    private var isShowingCopied = false
+    private var copiedResetWorkItem: DispatchWorkItem?
+
+    private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .medium)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var canCopyIP: Bool {
+        !networkInfo.isOffline && (networkInfo.localIPv4?.isEmpty == false)
+    }
+
+    func update(networkInfo: ActiveNetworkInfo) {
+        if self.networkInfo != networkInfo {
+            self.networkInfo = networkInfo
+            if !canCopyIP {
+                isHovered = false
+            }
+            window?.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
+    }
+
+    func resetTransientState() {
+        copiedResetWorkItem?.cancel()
+        copiedResetWorkItem = nil
+        isHovered = false
+        isShowingCopied = false
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    override func resetCursorRects() {
+        if canCopyIP {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard canCopyIP else { return }
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if isHovered {
+            isHovered = false
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(localPoint),
+              canCopyIP,
+              let ip = networkInfo.localIPv4 else {
+            return
+        }
+
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(ip, forType: .string)
+
+        isShowingCopied = true
+        needsDisplay = true
+
+        copiedResetWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isShowingCopied = false
+            self.needsDisplay = true
+        }
+        copiedResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: work)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        if isHovered && canCopyIP {
+            let bg = NSBezierPath(roundedRect: bounds, xRadius: 5.5, yRadius: 5.5)
+            NSColor.labelColor.withAlphaComponent(0.065).setFill()
+            bg.fill()
+        }
+
+        let midY = bounds.height * 0.5
+        let leftPad: CGFloat = 5.5
+        let rightPad: CGFloat = 6.0
+
+        // Monochrome native SF Symbol (wifi / network / wifi.slash) — zero neon traffic-light green
+        let symbolName: String
+        if networkInfo.isOffline {
+            symbolName = "wifi.slash"
+        } else {
+            symbolName = networkInfo.isWiFi ? "wifi" : "network"
+        }
+
+        let iconSlotWidth: CGFloat = 13.0
+        if let baseSymbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(Self.symbolConfig) {
+            let tintColor: NSColor = networkInfo.isOffline ? .tertiaryLabelColor : .secondaryLabelColor
+            let tinted = NSImage(size: baseSymbol.size, flipped: false) { rect in
+                baseSymbol.draw(in: rect)
+                tintColor.setFill()
+                rect.fill(using: .sourceIn)
+                return true
+            }
+            let drawRect = NSRect(
+                x: leftPad + (iconSlotWidth - baseSymbol.size.width) * 0.5,
+                y: midY - baseSymbol.size.height * 0.5,
+                width: baseSymbol.size.width,
+                height: baseSymbol.size.height
+            )
+            tinted.draw(in: drawRect)
+        }
+
+        // Right-side indicator (Copied badge OR subtle vector copy icon)
+        var rightEdge = bounds.width - rightPad
+        if isShowingCopied {
+            let copiedAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                .foregroundColor: NSColor.labelColor
+            ]
+            let copiedStr = NSAttributedString(string: "✓ \(L("header.copied"))", attributes: copiedAttrs)
+            let size = copiedStr.size()
+            let drawX = rightEdge - size.width
+            copiedStr.draw(at: NSPoint(x: drawX, y: midY - size.height * 0.5))
+            rightEdge = drawX - 6.0
+        } else if canCopyIP {
+            let iconSize: CGFloat = 10.0
+            let iconX = rightEdge - iconSize
+            let iconY = midY - iconSize * 0.5
+            let iconColor = isHovered ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+            drawCopyGlyph(origin: CGPoint(x: iconX, y: iconY), color: iconColor.cgColor, in: ctx)
+            rightEdge = iconX - 6.0
+        }
+
+        // Left text: Interface + LAN IPv4
+        let textX = leftPad + iconSlotWidth + 5.5
+        let availableWidth = max(20.0, rightEdge - textX)
+        let title = NSMutableAttributedString()
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+
+        if networkInfo.isOffline {
+            let offlineLabel: String
+            if let iface = networkInfo.interfaceDisplayName {
+                offlineLabel = "\(iface) · \(L("header.offline"))"
+            } else {
+                offlineLabel = L("header.offline")
+            }
+            title.append(NSAttributedString(
+                string: offlineLabel,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: paragraph
+                ]
+            ))
+        } else {
+            let ifaceName = networkInfo.interfaceDisplayName ?? L("header.network")
+            title.append(NSAttributedString(
+                string: ifaceName,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                    .foregroundColor: NSColor.labelColor,
+                    .paragraphStyle: paragraph
+                ]
+            ))
+            if let ip = networkInfo.localIPv4 {
+                title.append(NSAttributedString(
+                    string: "  \(ip)",
+                    attributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular),
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .paragraphStyle: paragraph
+                    ]
+                ))
+            }
+        }
+
+        let textSize = title.size()
+        let textRect = NSRect(
+            x: textX,
+            y: midY - textSize.height * 0.5,
+            width: availableWidth,
+            height: textSize.height
+        )
+        title.draw(in: textRect)
+    }
+
+    private func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(1.0)
+        ctx.setLineJoin(.round)
+
+        // Front rounded rect
+        let front = CGRect(x: origin.x + 2.8, y: origin.y + 0.8, width: 6.4, height: 6.8)
+        let frontPath = CGPath(roundedRect: front, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil)
+        ctx.addPath(frontPath)
+        ctx.strokePath()
+
+        // Back partial L-frame
+        let backPath = CGMutablePath()
+        backPath.move(to: CGPoint(x: origin.x + 2.4, y: origin.y + 3.0))
+        backPath.addLine(to: CGPoint(x: origin.x + 1.4, y: origin.y + 3.0))
+        backPath.addArc(
+            tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 3.0),
+            tangent2End: CGPoint(x: origin.x + 0.6, y: origin.y + 4.4),
+            radius: 1.2
+        )
+        backPath.addLine(to: CGPoint(x: origin.x + 0.6, y: origin.y + 8.4))
+        backPath.addArc(
+            tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 9.4),
+            tangent2End: CGPoint(x: origin.x + 2.0, y: origin.y + 9.4),
+            radius: 1.2
+        )
+        backPath.addLine(to: CGPoint(x: origin.x + 6.0, y: origin.y + 9.4))
+        ctx.addPath(backPath)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
+/// Native NSMenu top header: compact, borderless floating dual waves, hover cross-fade peak readout, monochrome SF Symbol IP copy.
+final class MenuHeaderView: NSView {
+    static let defaultSize = NSSize(width: 244, height: 82)
+
+    private let topStrip = TopStatusStripView()
+    private let sparklineView = WaveSparklineView()
+    private let identityRow = NetworkIdentityRowView()
+
+    override init(frame frameRect: NSRect) {
+        let size = (frameRect.size == .zero) ? Self.defaultSize : frameRect.size
+        super.init(frame: NSRect(origin: .zero, size: size))
+        setupSubviews()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupSubviews() {
+        let textInset: CGFloat = 14.0
+        let contentWidth = bounds.width - textInset * 2.0
+
+        // Compact 82pt rhythm: eliminates empty forehead above low waves while staying airy and aligned
+        identityRow.frame = NSRect(x: textInset - 6.0, y: 2.0, width: contentWidth + 12.0, height: 22.0)
+        sparklineView.frame = NSRect(x: 8.0, y: 26.0, width: bounds.width - 16.0, height: 34.0)
+        topStrip.frame = NSRect(x: textInset, y: 63.0, width: contentWidth, height: 16.0)
+
+        sparklineView.onHoverChange = { [weak self] hovering in
+            self?.topStrip.setShowingHoverCaption(hovering, animated: true)
+        }
+
+        addSubview(topStrip)
+        addSubview(sparklineView)
+        addSubview(identityRow)
+    }
+
+    func update(snapshot: MenuHeaderSnapshot) {
+        var peak: Double = 0
+        for p in snapshot.history {
+            if p.downloadBytesPerSec > peak { peak = p.downloadBytesPerSec }
+            if p.uploadBytesPerSec > peak { peak = p.uploadBytesPerSec }
+        }
+
+        topStrip.update(
+            uploadBytesPerSec: snapshot.currentUploadBytesPerSec,
+            downloadBytesPerSec: snapshot.currentDownloadBytesPerSec,
+            peakBytesPerSec: peak,
+            windowSeconds: snapshot.windowSeconds,
+            isOffline: snapshot.networkInfo.isOffline,
+            unitMode: snapshot.unitMode,
+            arrowStyle: snapshot.arrowStyle
+        )
+        sparklineView.update(points: snapshot.history)
+        identityRow.update(networkInfo: snapshot.networkInfo)
+    }
+
+    func resetTransientState() {
+        sparklineView.resetTransientState()
+        topStrip.resetTransientState()
+        identityRow.resetTransientState()
+    }
+}

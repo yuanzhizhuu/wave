@@ -2,11 +2,12 @@ import Cocoa
 import CoreGraphics
 
 guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: swift generate_icon.swift <output_icns_path>\n", stderr)
+    fputs("Usage: swift generate_icon.swift <output_icns_path> [output_png_path]\n", stderr)
     exit(1)
 }
 
 let outputIcnsPath = CommandLine.arguments[1]
+let outputPngPath: String? = CommandLine.arguments.count >= 3 ? CommandLine.arguments[2] : nil
 
 func renderIcon(pixelSize: Int) -> Data? {
     let width = pixelSize
@@ -194,3 +195,8 @@ icnsData.append(body)
 
 try icnsData.write(to: URL(fileURLWithPath: outputIcnsPath))
 print("Generated \(outputIcnsPath) (\(icnsData.count) bytes)")
+
+if let pngPath = outputPngPath, let png512 = cachedPNGs[512] {
+    try png512.write(to: URL(fileURLWithPath: pngPath))
+    print("Generated \(pngPath) (\(png512.count) bytes)")
+}

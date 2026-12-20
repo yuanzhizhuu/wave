@@ -34,11 +34,25 @@ enum ArrowStyle: String, CaseIterable {
         case .triangle: return L("arrow.triangle")
         }
     }
+}
 
-    var shortLabel: String {
+enum DisplayStyle: String, CaseIterable {
+    case standard = "standard"
+    case compact = "compact"
+
+    var title: String {
         switch self {
-        case .arrow: return "↑↓"
-        case .triangle: return "▲▼"
+        case .standard: return L("display.standard")
+        case .compact: return L("display.compact")
+        }
+    }
+
+    func exampleUnit(for unitMode: SpeedUnitMode) -> String {
+        switch (self, unitMode) {
+        case (.standard, .bytes): return "KB/s"
+        case (.standard, .bits): return "Kbps"
+        case (.compact, .bytes): return "KB"
+        case (.compact, .bits): return "Kb"
         }
     }
 }
@@ -49,6 +63,7 @@ final class SettingsStore {
     private enum Keys {
         static let refreshInterval = "wave.settings.refreshInterval"
         static let unitMode = "wave.settings.unitMode"
+        static let displayStyle = "wave.settings.displayStyle"
         static let arrowStyle = "wave.settings.arrowStyle"
         static let selectedInterface = "wave.settings.selectedInterface"
     }
@@ -66,6 +81,10 @@ final class SettingsStore {
 
     var unitMode: SpeedUnitMode {
         didSet { defaults.set(unitMode.rawValue, forKey: Keys.unitMode) }
+    }
+
+    var displayStyle: DisplayStyle {
+        didSet { defaults.set(displayStyle.rawValue, forKey: Keys.displayStyle) }
     }
 
     var arrowStyle: ArrowStyle {
@@ -92,6 +111,13 @@ final class SettingsStore {
             self.unitMode = parsed
         } else {
             self.unitMode = .bytes
+        }
+
+        if let rawDisplay = defaults.string(forKey: Keys.displayStyle),
+           let parsed = DisplayStyle(rawValue: rawDisplay) {
+            self.displayStyle = parsed
+        } else {
+            self.displayStyle = .standard
         }
 
         if let rawArrow = defaults.string(forKey: Keys.arrowStyle),
