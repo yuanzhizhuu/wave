@@ -27,7 +27,6 @@
 "header.span_seconds" = "%ds";
 "header.span_minutes" = "%dm";
 "header.offline" = "No Connection";
-"header.copied" = "Copied";
 "header.network" = "Network";
 
 "settings.arrow_style" = "Arrows";

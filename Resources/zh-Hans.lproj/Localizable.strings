@@ -27,7 +27,6 @@
 "header.span_seconds" = "%d 秒";
 "header.span_minutes" = "%d 分钟";
 "header.offline" = "未连接";
-"header.copied" = "已复制";
 "header.network" = "网络";
 
 "settings.arrow_style" = "箭头样式";

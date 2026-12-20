@@ -590,7 +590,168 @@ private final class WaveSparklineView: NSView {
     }
 }
 
-/// Interactive row showing monochrome native SF Symbol + physical interface name + LAN IPv4 with click-to-copy.
+/// Hardware-accelerated copy-to-checkmark icon morph (center-anchored scale + cross-fade + checkmark stroke draw-in).
+private final class CopyMorphIconView: NSView {
+    private let copyLayer = CAShapeLayer()
+    private let checkLayer = CAShapeLayer()
+    private var isHovered = false
+    private var isChecked = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setupLayers()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupLayers() {
+        guard let root = layer else { return }
+        let side: CGFloat = 12.0
+        let center = CGPoint(x: side * 0.5, y: side * 0.5)
+        let box = CGRect(x: 0, y: 0, width: side, height: side)
+
+        // Copy glyph (10x10 optically centered inside 12x12)
+        let copyPath = CGMutablePath()
+        let ox: CGFloat = 1.0
+        let oy: CGFloat = 1.0
+        let front = CGRect(x: ox + 2.8, y: oy + 0.8, width: 6.4, height: 6.8)
+        copyPath.addRoundedRect(in: front, cornerWidth: 1.4, cornerHeight: 1.4)
+        copyPath.move(to: CGPoint(x: ox + 2.4, y: oy + 3.0))
+        copyPath.addLine(to: CGPoint(x: ox + 1.4, y: oy + 3.0))
+        copyPath.addArc(
+            tangent1End: CGPoint(x: ox + 0.6, y: oy + 3.0),
+            tangent2End: CGPoint(x: ox + 0.6, y: oy + 4.4),
+            radius: 1.2
+        )
+        copyPath.addLine(to: CGPoint(x: ox + 0.6, y: oy + 8.4))
+        copyPath.addArc(
+            tangent1End: CGPoint(x: ox + 0.6, y: oy + 9.4),
+            tangent2End: CGPoint(x: ox + 2.0, y: oy + 9.4),
+            radius: 1.2
+        )
+        copyPath.addLine(to: CGPoint(x: ox + 6.0, y: oy + 9.4))
+
+        copyLayer.bounds = box
+        copyLayer.position = center
+        copyLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        copyLayer.path = copyPath
+        copyLayer.fillColor = nil
+        copyLayer.lineWidth = 1.0
+        copyLayer.lineCap = .round
+        copyLayer.lineJoin = .round
+        copyLayer.opacity = 1.0
+        root.addSublayer(copyLayer)
+
+        // Checkmark glyph (non-flipped AppKit coordinates: y grows upward)
+        let checkPath = CGMutablePath()
+        checkPath.move(to: CGPoint(x: 2.3, y: 5.9))
+        checkPath.addLine(to: CGPoint(x: 4.9, y: 3.3))
+        checkPath.addLine(to: CGPoint(x: 9.8, y: 8.6))
+
+        checkLayer.bounds = box
+        checkLayer.position = center
+        checkLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        checkLayer.path = checkPath
+        checkLayer.fillColor = nil
+        checkLayer.lineWidth = 1.35
+        checkLayer.lineCap = .round
+        checkLayer.lineJoin = .round
+        checkLayer.opacity = 0.0
+        checkLayer.strokeEnd = 0.0
+        checkLayer.transform = CATransform3DMakeScale(0.76, 0.76, 1.0)
+        root.addSublayer(checkLayer)
+
+        updateColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let copyColor: NSColor = isHovered ? .secondaryLabelColor : .tertiaryLabelColor
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            copyLayer.strokeColor = copyColor.cgColor
+            checkLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.88).cgColor
+            CATransaction.commit()
+        }
+    }
+
+    func setChecked(_ checked: Bool, animated: Bool) {
+        guard checked != isChecked || !animated else { return }
+        isChecked = checked
+
+        copyLayer.removeAllAnimations()
+        checkLayer.removeAllAnimations()
+
+        if !animated {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            copyLayer.opacity = checked ? 0.0 : 1.0
+            copyLayer.transform = checked ? CATransform3DMakeScale(0.72, 0.72, 1.0) : CATransform3DIdentity
+            checkLayer.opacity = checked ? 1.0 : 0.0
+            checkLayer.strokeEnd = checked ? 1.0 : 0.0
+            checkLayer.transform = checked ? CATransform3DIdentity : CATransform3DMakeScale(0.76, 0.76, 1.0)
+            CATransaction.commit()
+            return
+        }
+
+        let ease = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let duration: CFTimeInterval = checked ? 0.22 : 0.20
+
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(ease)
+
+        let copyOpacity = CABasicAnimation(keyPath: "opacity")
+        copyOpacity.fromValue = copyLayer.presentation()?.opacity ?? copyLayer.opacity
+        copyOpacity.toValue = checked ? Float(0.0) : Float(1.0)
+        copyLayer.opacity = checked ? 0.0 : 1.0
+        copyLayer.add(copyOpacity, forKey: "opacity")
+
+        let copyTargetTransform = checked ? CATransform3DMakeScale(0.72, 0.72, 1.0) : CATransform3DIdentity
+        let copyScale = CABasicAnimation(keyPath: "transform")
+        copyScale.fromValue = copyLayer.presentation()?.transform ?? copyLayer.transform
+        copyScale.toValue = copyTargetTransform
+        copyLayer.transform = copyTargetTransform
+        copyLayer.add(copyScale, forKey: "transform")
+
+        let checkOpacity = CABasicAnimation(keyPath: "opacity")
+        checkOpacity.fromValue = checkLayer.presentation()?.opacity ?? checkLayer.opacity
+        checkOpacity.toValue = checked ? Float(1.0) : Float(0.0)
+        checkLayer.opacity = checked ? 1.0 : 0.0
+        checkLayer.add(checkOpacity, forKey: "opacity")
+
+        let checkTargetTransform = checked ? CATransform3DIdentity : CATransform3DMakeScale(0.76, 0.76, 1.0)
+        let checkScale = CABasicAnimation(keyPath: "transform")
+        checkScale.fromValue = checkLayer.presentation()?.transform ?? checkLayer.transform
+        checkScale.toValue = checkTargetTransform
+        checkLayer.transform = checkTargetTransform
+        checkLayer.add(checkScale, forKey: "transform")
+
+        let checkStroke = CABasicAnimation(keyPath: "strokeEnd")
+        checkStroke.fromValue = checkLayer.presentation()?.strokeEnd ?? checkLayer.strokeEnd
+        checkStroke.toValue = checked ? CGFloat(1.0) : CGFloat(0.0)
+        checkLayer.strokeEnd = checked ? 1.0 : 0.0
+        checkLayer.add(checkStroke, forKey: "strokeEnd")
+
+        CATransaction.commit()
+    }
+}
+
+/// Interactive row showing monochrome native SF Symbol + physical interface name + LAN IPv4 with smooth copy morph.
 private final class NetworkIdentityRowView: NSView {
     private var networkInfo = ActiveNetworkInfo(
         isOffline: false,
@@ -599,8 +760,8 @@ private final class NetworkIdentityRowView: NSView {
         bsdName: nil,
         localIPv4: nil
     )
+    private let copyIconView = CopyMorphIconView(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
     private var isHovered = false
-    private var isShowingCopied = false
     private var copiedResetWorkItem: DispatchWorkItem?
 
     private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .medium)
@@ -608,14 +769,31 @@ private final class NetworkIdentityRowView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        addSubview(copyIconView)
+        updateCopyIconVisibility()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layout() {
+        super.layout()
+        let iconSize: CGFloat = 12.0
+        copyIconView.frame = NSRect(
+            x: bounds.width - 5.0 - iconSize,
+            y: (bounds.height - iconSize) * 0.5,
+            width: iconSize,
+            height: iconSize
+        )
+    }
+
     private var canCopyIP: Bool {
         !networkInfo.isOffline && (networkInfo.localIPv4?.isEmpty == false)
+    }
+
+    private func updateCopyIconVisibility() {
+        copyIconView.isHidden = !canCopyIP
     }
 
     func update(networkInfo: ActiveNetworkInfo) {
@@ -623,7 +801,10 @@ private final class NetworkIdentityRowView: NSView {
             self.networkInfo = networkInfo
             if !canCopyIP {
                 isHovered = false
+                copyIconView.setHovered(false)
+                copyIconView.setChecked(false, animated: false)
             }
+            updateCopyIconVisibility()
             window?.invalidateCursorRects(for: self)
             needsDisplay = true
         }
@@ -633,7 +814,8 @@ private final class NetworkIdentityRowView: NSView {
         copiedResetWorkItem?.cancel()
         copiedResetWorkItem = nil
         isHovered = false
-        isShowingCopied = false
+        copyIconView.setHovered(false)
+        copyIconView.setChecked(false, animated: false)
         needsDisplay = true
     }
 
@@ -660,12 +842,14 @@ private final class NetworkIdentityRowView: NSView {
     override func mouseEntered(with event: NSEvent) {
         guard canCopyIP else { return }
         isHovered = true
+        copyIconView.setHovered(true)
         needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         if isHovered {
             isHovered = false
+            copyIconView.setHovered(false)
             needsDisplay = true
         }
     }
@@ -682,22 +866,17 @@ private final class NetworkIdentityRowView: NSView {
         pb.clearContents()
         pb.setString(ip, forType: .string)
 
-        isShowingCopied = true
-        needsDisplay = true
+        copyIconView.setChecked(true, animated: true)
 
         copiedResetWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.isShowingCopied = false
-            self.needsDisplay = true
+            self?.copyIconView.setChecked(false, animated: true)
         }
         copiedResetWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: work)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-
         if isHovered && canCopyIP {
             let bg = NSBezierPath(roundedRect: bounds, xRadius: 5.5, yRadius: 5.5)
             NSColor.labelColor.withAlphaComponent(0.065).setFill()
@@ -735,26 +914,7 @@ private final class NetworkIdentityRowView: NSView {
             tinted.draw(in: drawRect)
         }
 
-        // Right-side indicator (Copied badge OR subtle vector copy icon)
-        var rightEdge = bounds.width - rightPad
-        if isShowingCopied {
-            let copiedAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-                .foregroundColor: NSColor.labelColor
-            ]
-            let copiedStr = NSAttributedString(string: "✓ \(L("header.copied"))", attributes: copiedAttrs)
-            let size = copiedStr.size()
-            let drawX = rightEdge - size.width
-            copiedStr.draw(at: NSPoint(x: drawX, y: midY - size.height * 0.5))
-            rightEdge = drawX - 6.0
-        } else if canCopyIP {
-            let iconSize: CGFloat = 10.0
-            let iconX = rightEdge - iconSize
-            let iconY = midY - iconSize * 0.5
-            let iconColor = isHovered ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
-            drawCopyGlyph(origin: CGPoint(x: iconX, y: iconY), color: iconColor.cgColor, in: ctx)
-            rightEdge = iconX - 6.0
-        }
+        let rightEdge = canCopyIP ? (bounds.width - rightPad - 16.0) : (bounds.width - rightPad)
 
         // Left text: Interface + LAN IPv4
         let textX = leftPad + iconSlotWidth + 5.5
@@ -808,39 +968,6 @@ private final class NetworkIdentityRowView: NSView {
             height: textSize.height
         )
         title.draw(in: textRect)
-    }
-
-    private func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
-        ctx.saveGState()
-        ctx.setStrokeColor(color)
-        ctx.setLineWidth(1.0)
-        ctx.setLineJoin(.round)
-
-        // Front rounded rect
-        let front = CGRect(x: origin.x + 2.8, y: origin.y + 0.8, width: 6.4, height: 6.8)
-        let frontPath = CGPath(roundedRect: front, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil)
-        ctx.addPath(frontPath)
-        ctx.strokePath()
-
-        // Back partial L-frame
-        let backPath = CGMutablePath()
-        backPath.move(to: CGPoint(x: origin.x + 2.4, y: origin.y + 3.0))
-        backPath.addLine(to: CGPoint(x: origin.x + 1.4, y: origin.y + 3.0))
-        backPath.addArc(
-            tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 3.0),
-            tangent2End: CGPoint(x: origin.x + 0.6, y: origin.y + 4.4),
-            radius: 1.2
-        )
-        backPath.addLine(to: CGPoint(x: origin.x + 0.6, y: origin.y + 8.4))
-        backPath.addArc(
-            tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 9.4),
-            tangent2End: CGPoint(x: origin.x + 2.0, y: origin.y + 9.4),
-            radius: 1.2
-        )
-        backPath.addLine(to: CGPoint(x: origin.x + 6.0, y: origin.y + 9.4))
-        ctx.addPath(backPath)
-        ctx.strokePath()
-        ctx.restoreGState()
     }
 }
 
