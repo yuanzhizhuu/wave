@@ -72,10 +72,44 @@ private enum WavePalette {
             : NSColor(srgbRed: 0.180, green: 0.482, blue: 0.910, alpha: 1.0) // #2E7BE8
     }
 
+    /// Continuous single-family cool-blue progression bound to absolute peak speed (1 MB/s -> 50 MB/s):
+    /// airy mist sky blue at low speeds -> crisp Glacier Blue -> deep electric/cobalt blue at high speeds.
+    static func downloadTideColor(isDark: Bool, tide: CGFloat) -> NSColor {
+        let t = min(1.0, max(0.0, tide))
+        if isDark {
+            let r = (126.0 + (56.0 - 126.0) * t) / 255.0
+            let g = (174.0 + (152.0 - 174.0) * t) / 255.0
+            let b = (232.0 + (255.0 - 232.0) * t) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        } else {
+            let r = (98.0 + (16.0 - 98.0) * t) / 255.0
+            let g = (148.0 + (86.0 - 148.0) * t) / 255.0
+            let b = (218.0 + (224.0 - 218.0) * t) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        }
+    }
+
     static func uploadColor(isDark: Bool) -> NSColor {
         isDark
             ? NSColor(srgbRed: 0.659, green: 0.690, blue: 0.745, alpha: 1.0) // #A8B0BE
             : NSColor(srgbRed: 0.424, green: 0.463, blue: 0.529, alpha: 1.0) // #6C7687
+    }
+
+    /// Continuous subordinate Silver Mist progression bound to upload peak speed (1 MB/s -> 15 MB/s):
+    /// soft whisper silver at low speeds -> crisp metallic slate/silver at high upload without overpowering Glacier Blue.
+    static func uploadTideColor(isDark: Bool, tide: CGFloat) -> NSColor {
+        let t = min(1.0, max(0.0, tide))
+        if isDark {
+            let r = (158.0 + (207.0 - 158.0) * t) / 255.0
+            let g = (167.0 + (215.0 - 167.0) * t) / 255.0
+            let b = (182.0 + (228.0 - 182.0) * t) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        } else {
+            let r = (122.0 + (74.0 - 122.0) * t) / 255.0
+            let g = (132.0 + (85.0 - 132.0) * t) / 255.0
+            let b = (148.0 + (104.0 - 148.0) * t) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        }
     }
 }
 
@@ -239,13 +273,17 @@ private final class TopStatusStripView: NSView {
         )
 
         let span = Self.formatWindowSpan(windowSeconds)
+        let nextCaption: String
         if peakBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec {
             let formattedPeak = SpeedFormatter.formatRate(peakBytesPerSec, mode: unitMode, displayStyle: .standard)
-            hoverCaptionLabel.stringValue = "\(L("header.peak")) \(formattedPeak) · \(span)"
+            nextCaption = "\(L("header.peak")) \(formattedPeak) · \(span)"
         } else {
-            hoverCaptionLabel.stringValue = span
+            nextCaption = span
         }
-        needsLayout = true
+        if hoverCaptionLabel.stringValue != nextCaption {
+            hoverCaptionLabel.stringValue = nextCaption
+            needsLayout = true
+        }
     }
 
     func setShowingHoverCaption(_ show: Bool, animated: Bool) {
@@ -280,12 +318,31 @@ private final class TopStatusStripView: NSView {
 }
 
 /// Borderless dual-wave sparkline floating directly on macOS Liquid Glass:
-/// flat idle floor softens into whisper mist while crests rise in crisp Glacier Blue (no scrubber dot, no inner box).
+/// 1 MB/s sea-level baseline + gentle perceptual lift (pow 0.55) + absolute-speed Glacier Blue tide intensity
+/// + smooth log-space ceiling recession when peaks exit the window.
 private final class WaveSparklineView: NSView {
     var onHoverChange: ((Bool) -> Void)?
 
+    private static let baselineFloorBytesPerSec: Double = 1024.0 * 1024.0           // 1 MB/s
+    private static let headroomMultiplier: Double = 1.12
+    private static let curveExponent: Double = 0.55
+    private static let tideLowBytesPerSec: Double = 1024.0 * 1024.0                 // 1 MB/s
+    private static let downloadTideHighBytesPerSec: Double = 50.0 * 1024.0 * 1024.0 // 50 MB/s
+    private static let uploadTideHighBytesPerSec: Double = 15.0 * 1024.0 * 1024.0   // 15 MB/s
+    private static let recessionTimeConstant: Double = 0.16                         // ~95% settled in ~0.48s
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+
     private var points: [SpeedHistoryPoint] = []
     private var isHovered = false
+    private var displayedScaleMax: Double = baselineFloorBytesPerSec
+    private var targetScaleMax: Double = baselineFloorBytesPerSec
+    private var displayedDownloadTide: CGFloat = 0.0
+    private var targetDownloadTide: CGFloat = 0.0
+    private var displayedUploadTide: CGFloat = 0.0
+    private var targetUploadTide: CGFloat = 0.0
+    private var hasInitializedScale = false
+    private var scaleAnimTimer: DispatchSourceTimer?
+    private var lastAnimTimestamp: CFTimeInterval = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -296,16 +353,159 @@ private final class WaveSparklineView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        stopScaleAnimation()
+    }
+
     func update(points: [SpeedHistoryPoint]) {
         self.points = points
+
+        var downloadPeak: Double = 0
+        var uploadPeak: Double = 0
+        for p in points {
+            if p.downloadBytesPerSec > downloadPeak { downloadPeak = p.downloadBytesPerSec }
+            if p.uploadBytesPerSec > uploadPeak { uploadPeak = p.uploadBytesPerSec }
+        }
+        let overallPeak = max(downloadPeak, uploadPeak)
+
+        let nextScaleMax = max(overallPeak * Self.headroomMultiplier, Self.baselineFloorBytesPerSec)
+        let nextDownloadTide = Self.computeTideIntensity(
+            forPeakBytesPerSec: downloadPeak,
+            highBytesPerSec: Self.downloadTideHighBytesPerSec
+        )
+        let nextUploadTide = Self.computeTideIntensity(
+            forPeakBytesPerSec: uploadPeak,
+            highBytesPerSec: Self.uploadTideHighBytesPerSec
+        )
+
+        if !hasInitializedScale || overallPeak < SpeedFormatter.noiseFloorBytesPerSec {
+            hasInitializedScale = (overallPeak >= SpeedFormatter.noiseFloorBytesPerSec)
+            displayedScaleMax = nextScaleMax
+            targetScaleMax = nextScaleMax
+            displayedDownloadTide = nextDownloadTide
+            targetDownloadTide = nextDownloadTide
+            displayedUploadTide = nextUploadTide
+            targetUploadTide = nextUploadTide
+            stopScaleAnimation()
+            needsDisplay = true
+            return
+        }
+
+        targetScaleMax = nextScaleMax
+        targetDownloadTide = nextDownloadTide
+        targetUploadTide = nextUploadTide
+
+        // Rise immediately so incoming spikes never clip or lag; ease smoothly when receding.
+        if targetScaleMax > displayedScaleMax {
+            displayedScaleMax = targetScaleMax
+        }
+        if targetDownloadTide > displayedDownloadTide {
+            displayedDownloadTide = targetDownloadTide
+        }
+        if targetUploadTide > displayedUploadTide {
+            displayedUploadTide = targetUploadTide
+        }
+
+        let scaleNeedsEase = abs(displayedScaleMax - targetScaleMax) / max(1.0, targetScaleMax) > 0.003
+        let downTideNeedsEase = abs(displayedDownloadTide - targetDownloadTide) > 0.005
+        let upTideNeedsEase = abs(displayedUploadTide - targetUploadTide) > 0.005
+
+        if scaleNeedsEase || downTideNeedsEase || upTideNeedsEase {
+            startScaleAnimationIfNeeded()
+        } else {
+            displayedScaleMax = targetScaleMax
+            displayedDownloadTide = targetDownloadTide
+            displayedUploadTide = targetUploadTide
+            stopScaleAnimation()
+        }
+
         needsDisplay = true
     }
 
     func resetTransientState() {
+        stopScaleAnimation()
+        hasInitializedScale = false
         if isHovered {
             isHovered = false
             onHoverChange?(false)
         }
+    }
+
+    private static func computeTideIntensity(forPeakBytesPerSec peak: Double, highBytesPerSec: Double) -> CGFloat {
+        guard peak > tideLowBytesPerSec, highBytesPerSec > tideLowBytesPerSec else { return 0.0 }
+        let ratio = peak / tideLowBytesPerSec
+        let maxRatio = highBytesPerSec / tideLowBytesPerSec
+        let t = log(ratio) / log(maxRatio)
+        return CGFloat(min(1.0, max(0.0, t)))
+    }
+
+    private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+        a + (b - a) * t
+    }
+
+    private static func normalizedHeight(bytesPerSec: Double, scaleMax: Double) -> CGFloat {
+        guard bytesPerSec > 0, scaleMax > 0 else { return 0 }
+        let linear = min(1.0, bytesPerSec / scaleMax)
+        return CGFloat(pow(linear, curveExponent))
+    }
+
+    private func startScaleAnimationIfNeeded() {
+        guard scaleAnimTimer == nil else { return }
+        lastAnimTimestamp = CACurrentMediaTime()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16), leeway: .milliseconds(4))
+        timer.setEventHandler { [weak self] in
+            self?.stepScaleAnimation()
+        }
+        timer.resume()
+        scaleAnimTimer = timer
+    }
+
+    private func stopScaleAnimation() {
+        scaleAnimTimer?.cancel()
+        scaleAnimTimer = nil
+    }
+
+    private func stepScaleAnimation() {
+        let now = CACurrentMediaTime()
+        let dt = min(0.05, max(0.004, now - lastAnimTimestamp))
+        lastAnimTimestamp = now
+
+        let factor = 1.0 - exp(-dt / Self.recessionTimeConstant)
+
+        // Log-space easing keeps visual vertical zoom rate perceptually uniform during ceiling recession.
+        if displayedScaleMax > targetScaleMax {
+            let logCurr = log(max(1.0, displayedScaleMax))
+            let logTarget = log(max(1.0, targetScaleMax))
+            displayedScaleMax = exp(logCurr + (logTarget - logCurr) * factor)
+        } else {
+            displayedScaleMax = targetScaleMax
+        }
+
+        if displayedDownloadTide > targetDownloadTide {
+            displayedDownloadTide += (targetDownloadTide - displayedDownloadTide) * CGFloat(factor)
+        } else {
+            displayedDownloadTide = targetDownloadTide
+        }
+
+        if displayedUploadTide > targetUploadTide {
+            displayedUploadTide += (targetUploadTide - displayedUploadTide) * CGFloat(factor)
+        } else {
+            displayedUploadTide = targetUploadTide
+        }
+
+        let scaleDone = abs(displayedScaleMax - targetScaleMax) / max(1.0, targetScaleMax) <= 0.003
+        let downTideDone = abs(displayedDownloadTide - targetDownloadTide) <= 0.005
+        let upTideDone = abs(displayedUploadTide - targetUploadTide) <= 0.005
+
+        if scaleDone && downTideDone && upTideDone {
+            displayedScaleMax = targetScaleMax
+            displayedDownloadTide = targetDownloadTide
+            displayedUploadTide = targetUploadTide
+            stopScaleAnimation()
+        }
+
+        needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -338,8 +538,6 @@ private final class WaveSparklineView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let downloadTint = WavePalette.downloadColor(isDark: isDark)
-        let uploadTint = WavePalette.uploadColor(isDark: isDark)
 
         let plotLeft: CGFloat = 2.0
         let plotRight: CGFloat = bounds.width - 2.0
@@ -361,7 +559,7 @@ private final class WaveSparklineView: NSView {
             idlePath.move(to: CGPoint(x: plotLeft, y: baselineY))
             idlePath.addLine(to: CGPoint(x: plotRight, y: baselineY))
             ctx.addPath(idlePath)
-            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.11 : 0.08).cgColor)
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.10).cgColor)
             ctx.setLineWidth(1.0)
             ctx.strokePath()
             applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.18, rightFadeRatio: 0.14)
@@ -369,22 +567,25 @@ private final class WaveSparklineView: NSView {
             return
         }
 
-        // 4 KB/s floor lets everyday browsing ripples fill the compact 34pt wave canvas naturally without a bald forehead.
-        let scaleMax = max(peak, 4.0 * 1024.0) * 1.12
+        let scaleMax = max(displayedScaleMax, Self.baselineFloorBytesPerSec)
+        let downTide = min(1.0, max(0.0, displayedDownloadTide))
+        let upTide = min(1.0, max(0.0, displayedUploadTide))
+        let downloadTint = WavePalette.downloadTideColor(isDark: isDark, tide: downTide)
+        let uploadTint = WavePalette.uploadTideColor(isDark: isDark, tide: upTide)
         let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
 
         var maxUploadY = plotBottom
         var maxDownloadY = plotBottom
 
         let uploadCoords: [CGPoint] = points.enumerated().map { idx, p in
-            let normalized = CGFloat(min(1.0, p.uploadBytesPerSec / scaleMax))
+            let normalized = Self.normalizedHeight(bytesPerSec: p.uploadBytesPerSec, scaleMax: scaleMax)
             let y = plotBottom + normalized * plotHeight
             if y > maxUploadY { maxUploadY = y }
             return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
         }
 
         let downloadCoords: [CGPoint] = points.enumerated().map { idx, p in
-            let normalized = CGFloat(min(1.0, p.downloadBytesPerSec / scaleMax))
+            let normalized = Self.normalizedHeight(bytesPerSec: p.downloadBytesPerSec, scaleMax: scaleMax)
             let y = plotBottom + normalized * plotHeight
             if y > maxDownloadY { maxDownloadY = y }
             return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
@@ -392,6 +593,35 @@ private final class WaveSparklineView: NSView {
 
         let uploadPath = buildSmoothPath(coords: uploadCoords)
         let downloadPath = buildSmoothPath(coords: downloadCoords)
+
+        // Independent Light / Dark calibration:
+        // Download (protagonist Glacier Blue): 1 MB/s -> 50 MB/s
+        let downFillTopAlpha: CGFloat = isDark
+            ? Self.lerp(0.08, 0.44, downTide)
+            : Self.lerp(0.08, 0.40, downTide)
+        let downFillMidAlpha: CGFloat = isDark
+            ? Self.lerp(0.02, 0.16, downTide)
+            : Self.lerp(0.02, 0.14, downTide)
+        let downStrokeAlpha: CGFloat = isDark
+            ? Self.lerp(0.68, 1.00, downTide)
+            : Self.lerp(0.66, 1.00, downTide)
+        let downLineWidth: CGFloat = Self.lerp(1.15, 1.75, downTide)
+        let downGlowAlpha: CGFloat = isDark
+            ? Self.lerp(0.0, 0.45, CGFloat(pow(Double(downTide), 1.3)))
+            : 0.0
+        let downGlowBlur: CGFloat = isDark ? Self.lerp(0.0, 4.5, downTide) : 0.0
+
+        // Upload (subordinate Silver Mist): 1 MB/s -> 15 MB/s
+        let upFillTopAlpha: CGFloat = isDark
+            ? Self.lerp(0.06, 0.19, upTide)
+            : Self.lerp(0.05, 0.17, upTide)
+        let upFillMidAlpha: CGFloat = isDark
+            ? Self.lerp(0.015, 0.06, upTide)
+            : Self.lerp(0.012, 0.05, upTide)
+        let upStrokeAlpha: CGFloat = isDark
+            ? Self.lerp(0.48, 0.86, upTide)
+            : Self.lerp(0.46, 0.84, upTide)
+        let upLineWidth: CGFloat = Self.lerp(1.00, 1.38, upTide)
 
         // Pass 1: Soft translucent area fills with horizontal edge fade
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -401,8 +631,8 @@ private final class WaveSparklineView: NSView {
             crestY: max(maxUploadY, plotBottom + 6.0),
             baseY: 0,
             color: uploadTint,
-            topAlpha: isDark ? 0.08 : 0.06,
-            midAlpha: isDark ? 0.02 : 0.015,
+            topAlpha: upFillTopAlpha,
+            midAlpha: upFillMidAlpha,
             in: ctx
         )
         drawWaveFill(
@@ -411,8 +641,8 @@ private final class WaveSparklineView: NSView {
             crestY: max(maxDownloadY, plotBottom + 6.0),
             baseY: 0,
             color: downloadTint,
-            topAlpha: isDark ? 0.21 : 0.17,
-            midAlpha: isDark ? 0.06 : 0.045,
+            topAlpha: downFillTopAlpha,
+            midAlpha: downFillMidAlpha,
             in: ctx
         )
         applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
@@ -422,17 +652,24 @@ private final class WaveSparklineView: NSView {
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         drawWaveStroke(
             path: uploadPath,
-            color: uploadTint.withAlphaComponent(isDark ? 0.54 : 0.48),
-            lineWidth: 1.0,
+            color: uploadTint.withAlphaComponent(upStrokeAlpha),
+            lineWidth: upLineWidth,
             in: ctx
         )
         drawWaveStroke(
             path: downloadPath,
-            color: downloadTint.withAlphaComponent(isDark ? 0.92 : 0.88),
-            lineWidth: 1.35,
+            color: downloadTint.withAlphaComponent(downStrokeAlpha),
+            lineWidth: downLineWidth,
+            glowColor: downGlowAlpha > 0.01 ? downloadTint.withAlphaComponent(downGlowAlpha).cgColor : nil,
+            glowBlur: downGlowBlur,
             in: ctx
         )
-        applyFloorQuietFade(in: ctx, floorY: plotBottom, fullBrightY: plotBottom + 5.5, floorAlpha: 0.20)
+        applyFloorQuietFade(
+            in: ctx,
+            floorY: plotBottom,
+            fullBrightY: plotBottom + 4.5,
+            floorAlpha: isDark ? 0.20 : 0.28
+        )
         applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
         ctx.endTransparencyLayer()
     }
@@ -454,7 +691,7 @@ private final class WaveSparklineView: NSView {
         }
 
         if let mask = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: Self.deviceRGB,
             colors: colors as CFArray,
             locations: locations
         ) {
@@ -474,7 +711,7 @@ private final class WaveSparklineView: NSView {
         let floorColor = NSColor.white.withAlphaComponent(floorAlpha).cgColor
         let fullColor = NSColor.white.withAlphaComponent(1.0).cgColor
         if let mask = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: Self.deviceRGB,
             colors: [floorColor, fullColor] as CFArray,
             locations: [0.0, 1.0]
         ) {
@@ -564,7 +801,7 @@ private final class WaveSparklineView: NSView {
         ctx.addPath(fillPath)
         ctx.clip()
         if let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colorsSpace: Self.deviceRGB,
             colors: [topFill, midFill, bottomFill] as CFArray,
             locations: [0.0, 0.52, 1.0]
         ) {
@@ -578,8 +815,18 @@ private final class WaveSparklineView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawWaveStroke(path: CGMutablePath, color: NSColor, lineWidth: CGFloat, in ctx: CGContext) {
+    private func drawWaveStroke(
+        path: CGMutablePath,
+        color: NSColor,
+        lineWidth: CGFloat,
+        glowColor: CGColor? = nil,
+        glowBlur: CGFloat = 0,
+        in ctx: CGContext
+    ) {
         ctx.saveGState()
+        if let glowColor, glowBlur > 0 {
+            ctx.setShadow(offset: .zero, blur: glowBlur, color: glowColor)
+        }
         ctx.addPath(path)
         ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(lineWidth)
