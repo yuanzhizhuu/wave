@@ -202,11 +202,11 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     let secondaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.56) : NSColor(calibratedWhite: 0.10, alpha: 0.52)
     let tertiaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.36) : NSColor(calibratedWhite: 0.10, alpha: 0.34)
     let downloadTint = isDark
-        ? NSColor(srgbRed: 0.369, green: 0.620, blue: 0.961, alpha: 1.0)
-        : NSColor(srgbRed: 0.180, green: 0.482, blue: 0.910, alpha: 1.0)
+        ? NSColor(srgbRed: 59.0 / 255.0, green: 147.0 / 255.0, blue: 1.0, alpha: 1.0)
+        : NSColor(srgbRed: 0.0 / 255.0, green: 82.0 / 255.0, blue: 204.0 / 255.0, alpha: 1.0)
     let uploadTint = isDark
-        ? NSColor(srgbRed: 0.659, green: 0.690, blue: 0.745, alpha: 1.0)
-        : NSColor(srgbRed: 0.424, green: 0.463, blue: 0.529, alpha: 1.0)
+        ? NSColor(srgbRed: 245.0 / 255.0, green: 158.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)
+        : NSColor(srgbRed: 206.0 / 255.0, green: 106.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0)
 
     let textInset: CGFloat = 14.0
 
@@ -260,8 +260,8 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     // Area fills
     ctx.beginTransparencyLayer(auxiliaryInfo: nil)
     for (path, coords, tint, topA, midA) in [
-        (ulPath, ulCoords, uploadTint, isDark ? CGFloat(0.08) : 0.06, isDark ? CGFloat(0.02) : 0.015),
-        (dlPath, dlCoords, downloadTint, isDark ? CGFloat(0.21) : 0.17, isDark ? CGFloat(0.06) : 0.045)
+        (ulPath, ulCoords, uploadTint, isDark ? CGFloat(0.14) : 0.13, isDark ? CGFloat(0.04) : 0.035),
+        (dlPath, dlCoords, downloadTint, isDark ? CGFloat(0.42) : 0.36, isDark ? CGFloat(0.15) : 0.13)
     ] {
         if let first = coords.first, let last = coords.last {
             let fill = path.mutableCopy() ?? CGMutablePath()
@@ -288,12 +288,12 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     ctx.beginTransparencyLayer(auxiliaryInfo: nil)
     ctx.saveGState()
     ctx.addPath(ulPath)
-    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.54 : 0.48).cgColor)
-    ctx.setLineWidth(1.0); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.84 : 0.82).cgColor)
+    ctx.setLineWidth(1.35); ctx.setLineCap(.round); ctx.setLineJoin(.round)
     ctx.strokePath()
     ctx.addPath(dlPath)
-    ctx.setStrokeColor(downloadTint.withAlphaComponent(isDark ? 0.92 : 0.88).cgColor)
-    ctx.setLineWidth(1.35); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.setStrokeColor(downloadTint.withAlphaComponent(1.0).cgColor)
+    ctx.setLineWidth(1.95); ctx.setLineCap(.round); ctx.setLineJoin(.round)
     ctx.strokePath()
     ctx.restoreGState()
     applyMask(leftRatio: 0.22, rightRatio: 0.06)

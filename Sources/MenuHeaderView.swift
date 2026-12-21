@@ -64,50 +64,53 @@ struct SpeedHistoryBuffer {
     }
 }
 
-/// Restrained Apple-native palette: Glacier Blue for Download (protagonist), Silver Mist for Upload (supporting).
+/// Ergonomic Apple-native Okabe-Ito inspired palette (colorblind-safe, OKLCH-balanced for Light & Dark glass):
+/// Glacier Blue for Download (protagonist), Warm Amber for Upload (high-legibility counterpart).
 private enum WavePalette {
     static func downloadColor(isDark: Bool) -> NSColor {
         isDark
-            ? NSColor(srgbRed: 0.369, green: 0.620, blue: 0.961, alpha: 1.0) // #5E9EF5
-            : NSColor(srgbRed: 0.180, green: 0.482, blue: 0.910, alpha: 1.0) // #2E7BE8
+            ? NSColor(srgbRed: 90.0 / 255.0, green: 162.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0) // #5AA2FF
+            : NSColor(srgbRed: 26.0 / 255.0, green: 108.0 / 255.0, blue: 224.0 / 255.0, alpha: 1.0) // #1A6CE0
     }
 
-    /// Continuous single-family cool-blue progression bound to absolute peak speed (1 MB/s -> 50 MB/s):
-    /// airy mist sky blue at low speeds -> crisp Glacier Blue -> deep electric/cobalt blue at high speeds.
+    /// Continuous ergonomic blue progression bound to download peak speed (1 MB/s -> 50 MB/s):
+    /// Light: #2F7CE6 (~4.0:1 on white glass) -> #0052CC (~7.1:1 deep cobalt)
+    /// Dark:  #6EB0FF (~7.2:1 low-halation sky) -> #3B93FF (crisp luminous azure)
     static func downloadTideColor(isDark: Bool, tide: CGFloat) -> NSColor {
         let t = min(1.0, max(0.0, tide))
         if isDark {
-            let r = (126.0 + (56.0 - 126.0) * t) / 255.0
-            let g = (174.0 + (152.0 - 174.0) * t) / 255.0
-            let b = (232.0 + (255.0 - 232.0) * t) / 255.0
+            let r = (110.0 + (59.0 - 110.0) * t) / 255.0
+            let g = (176.0 + (147.0 - 176.0) * t) / 255.0
+            let b = 1.0
             return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
         } else {
-            let r = (98.0 + (16.0 - 98.0) * t) / 255.0
-            let g = (148.0 + (86.0 - 148.0) * t) / 255.0
-            let b = (218.0 + (224.0 - 218.0) * t) / 255.0
+            let r = (47.0 + (0.0 - 47.0) * t) / 255.0
+            let g = (124.0 + (82.0 - 124.0) * t) / 255.0
+            let b = (230.0 + (204.0 - 230.0) * t) / 255.0
             return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
         }
     }
 
     static func uploadColor(isDark: Bool) -> NSColor {
         isDark
-            ? NSColor(srgbRed: 0.659, green: 0.690, blue: 0.745, alpha: 1.0) // #A8B0BE
-            : NSColor(srgbRed: 0.424, green: 0.463, blue: 0.529, alpha: 1.0) // #6C7687
+            ? NSColor(srgbRed: 245.0 / 255.0, green: 158.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)  // #F59E4C
+            : NSColor(srgbRed: 206.0 / 255.0, green: 106.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0) // #CE6A1C
     }
 
-    /// Continuous subordinate Silver Mist progression bound to upload peak speed (1 MB/s -> 15 MB/s):
-    /// soft whisper silver at low speeds -> crisp metallic slate/silver at high upload without overpowering Glacier Blue.
+    /// Continuous ergonomic warm-amber progression bound to upload peak speed (500 KB/s -> 10 MB/s):
+    /// Light: #D97A2B (refined warm amber) -> #B84D00 (~5.4:1 deep terracotta-amber)
+    /// Dark:  #F0A962 (~8.4:1 soft sand-amber) -> #FF8F38 (vivid warm amber-orange)
     static func uploadTideColor(isDark: Bool, tide: CGFloat) -> NSColor {
         let t = min(1.0, max(0.0, tide))
         if isDark {
-            let r = (158.0 + (207.0 - 158.0) * t) / 255.0
-            let g = (167.0 + (215.0 - 167.0) * t) / 255.0
-            let b = (182.0 + (228.0 - 182.0) * t) / 255.0
+            let r = (240.0 + (255.0 - 240.0) * t) / 255.0
+            let g = (169.0 + (143.0 - 169.0) * t) / 255.0
+            let b = (98.0 + (56.0 - 98.0) * t) / 255.0
             return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
         } else {
-            let r = (122.0 + (74.0 - 122.0) * t) / 255.0
-            let g = (132.0 + (85.0 - 132.0) * t) / 255.0
-            let b = (148.0 + (104.0 - 148.0) * t) / 255.0
+            let r = (217.0 + (184.0 - 217.0) * t) / 255.0
+            let g = (122.0 + (77.0 - 122.0) * t) / 255.0
+            let b = (43.0 + (0.0 - 43.0) * t) / 255.0
             return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
         }
     }
@@ -326,9 +329,10 @@ private final class WaveSparklineView: NSView {
     private static let baselineFloorBytesPerSec: Double = 1024.0 * 1024.0           // 1 MB/s
     private static let headroomMultiplier: Double = 1.12
     private static let curveExponent: Double = 0.55
-    private static let tideLowBytesPerSec: Double = 1024.0 * 1024.0                 // 1 MB/s
+    private static let downloadTideLowBytesPerSec: Double = 1024.0 * 1024.0         // 1 MB/s
     private static let downloadTideHighBytesPerSec: Double = 50.0 * 1024.0 * 1024.0 // 50 MB/s
-    private static let uploadTideHighBytesPerSec: Double = 15.0 * 1024.0 * 1024.0   // 15 MB/s
+    private static let uploadTideLowBytesPerSec: Double = 500.0 * 1024.0            // 500 KB/s
+    private static let uploadTideHighBytesPerSec: Double = 10.0 * 1024.0 * 1024.0   // 10 MB/s
     private static let recessionTimeConstant: Double = 0.16                         // ~95% settled in ~0.48s
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
@@ -371,10 +375,12 @@ private final class WaveSparklineView: NSView {
         let nextScaleMax = max(overallPeak * Self.headroomMultiplier, Self.baselineFloorBytesPerSec)
         let nextDownloadTide = Self.computeTideIntensity(
             forPeakBytesPerSec: downloadPeak,
+            lowBytesPerSec: Self.downloadTideLowBytesPerSec,
             highBytesPerSec: Self.downloadTideHighBytesPerSec
         )
         let nextUploadTide = Self.computeTideIntensity(
             forPeakBytesPerSec: uploadPeak,
+            lowBytesPerSec: Self.uploadTideLowBytesPerSec,
             highBytesPerSec: Self.uploadTideHighBytesPerSec
         )
 
@@ -431,10 +437,14 @@ private final class WaveSparklineView: NSView {
         }
     }
 
-    private static func computeTideIntensity(forPeakBytesPerSec peak: Double, highBytesPerSec: Double) -> CGFloat {
-        guard peak > tideLowBytesPerSec, highBytesPerSec > tideLowBytesPerSec else { return 0.0 }
-        let ratio = peak / tideLowBytesPerSec
-        let maxRatio = highBytesPerSec / tideLowBytesPerSec
+    private static func computeTideIntensity(
+        forPeakBytesPerSec peak: Double,
+        lowBytesPerSec: Double,
+        highBytesPerSec: Double
+    ) -> CGFloat {
+        guard peak > lowBytesPerSec, highBytesPerSec > lowBytesPerSec else { return 0.0 }
+        let ratio = peak / lowBytesPerSec
+        let maxRatio = highBytesPerSec / lowBytesPerSec
         let t = log(ratio) / log(maxRatio)
         return CGFloat(min(1.0, max(0.0, t)))
     }
@@ -545,11 +555,15 @@ private final class WaveSparklineView: NSView {
         let plotTop: CGFloat = bounds.height - 2.5
         let plotHeight = max(10.0, plotTop - plotBottom)
 
-        var peak: Double = 0
+        var downloadPeak: Double = 0
+        var uploadPeak: Double = 0
         for p in points {
-            if p.downloadBytesPerSec > peak { peak = p.downloadBytesPerSec }
-            if p.uploadBytesPerSec > peak { peak = p.uploadBytesPerSec }
+            if p.downloadBytesPerSec > downloadPeak { downloadPeak = p.downloadBytesPerSec }
+            if p.uploadBytesPerSec > uploadPeak { uploadPeak = p.uploadBytesPerSec }
         }
+        let peak = max(downloadPeak, uploadPeak)
+        let hasDownloadActivity = downloadPeak >= SpeedFormatter.noiseFloorBytesPerSec
+        let hasUploadActivity = uploadPeak >= SpeedFormatter.noiseFloorBytesPerSec
 
         if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
             // Whisper-quiet hairline resting directly on the glass when completely idle
@@ -568,109 +582,203 @@ private final class WaveSparklineView: NSView {
         }
 
         let scaleMax = max(displayedScaleMax, Self.baselineFloorBytesPerSec)
-        let downTide = min(1.0, max(0.0, displayedDownloadTide))
-        let upTide = min(1.0, max(0.0, displayedUploadTide))
-        let downloadTint = WavePalette.downloadTideColor(isDark: isDark, tide: downTide)
-        let uploadTint = WavePalette.uploadTideColor(isDark: isDark, tide: upTide)
+        let downWindowTide = min(1.0, max(0.0, displayedDownloadTide))
+        let upWindowTide = min(1.0, max(0.0, displayedUploadTide))
         let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
+        let lastIndex = CGFloat(max(1, points.count - 1))
 
         var maxUploadY = plotBottom
         var maxDownloadY = plotBottom
 
-        let uploadCoords: [CGPoint] = points.enumerated().map { idx, p in
-            let normalized = Self.normalizedHeight(bytesPerSec: p.uploadBytesPerSec, scaleMax: scaleMax)
-            let y = plotBottom + normalized * plotHeight
-            if y > maxUploadY { maxUploadY = y }
-            return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
+        var uploadCoords: [CGPoint] = []
+        var downloadCoords: [CGPoint] = []
+        var locations: [CGFloat] = []
+        var uploadFillColors: [CGColor] = []
+        var downloadFillColors: [CGColor] = []
+        var uploadStrokeColors: [CGColor] = []
+        var downloadStrokeColors: [CGColor] = []
+        var uploadHaloInnerColors: [CGColor] = []
+        var uploadHaloOuterColors: [CGColor] = []
+        var downloadHaloInnerColors: [CGColor] = []
+        var downloadHaloOuterColors: [CGColor] = []
+
+        uploadCoords.reserveCapacity(points.count)
+        downloadCoords.reserveCapacity(points.count)
+        locations.reserveCapacity(points.count)
+        uploadFillColors.reserveCapacity(points.count)
+        downloadFillColors.reserveCapacity(points.count)
+        uploadStrokeColors.reserveCapacity(points.count)
+        downloadStrokeColors.reserveCapacity(points.count)
+        if isDark {
+            uploadHaloInnerColors.reserveCapacity(points.count)
+            uploadHaloOuterColors.reserveCapacity(points.count)
+            downloadHaloInnerColors.reserveCapacity(points.count)
+            downloadHaloOuterColors.reserveCapacity(points.count)
         }
 
-        let downloadCoords: [CGPoint] = points.enumerated().map { idx, p in
-            let normalized = Self.normalizedHeight(bytesPerSec: p.downloadBytesPerSec, scaleMax: scaleMax)
-            let y = plotBottom + normalized * plotHeight
-            if y > maxDownloadY { maxDownloadY = y }
-            return CGPoint(x: plotLeft + CGFloat(idx) * stepX, y: y)
+        for (idx, p) in points.enumerated() {
+            let x = plotLeft + CGFloat(idx) * stepX
+            locations.append(CGFloat(idx) / lastIndex)
+
+            let upNorm = Self.normalizedHeight(bytesPerSec: p.uploadBytesPerSec, scaleMax: scaleMax)
+            let upY = plotBottom + upNorm * plotHeight
+            if upY > maxUploadY { maxUploadY = upY }
+            uploadCoords.append(CGPoint(x: x, y: upY))
+
+            let downNorm = Self.normalizedHeight(bytesPerSec: p.downloadBytesPerSec, scaleMax: scaleMax)
+            let downY = plotBottom + downNorm * plotHeight
+            if downY > maxDownloadY { maxDownloadY = downY }
+            downloadCoords.append(CGPoint(x: x, y: downY))
+
+            // Per-point continuous tide intensity so deep color rides with each surge crest and smoothly fades into calm tails.
+            let ptDownTide = Self.computeTideIntensity(
+                forPeakBytesPerSec: p.downloadBytesPerSec,
+                lowBytesPerSec: Self.downloadTideLowBytesPerSec,
+                highBytesPerSec: Self.downloadTideHighBytesPerSec
+            )
+            let ptUpTide = Self.computeTideIntensity(
+                forPeakBytesPerSec: p.uploadBytesPerSec,
+                lowBytesPerSec: Self.uploadTideLowBytesPerSec,
+                highBytesPerSec: Self.uploadTideHighBytesPerSec
+            )
+
+            let ptDownColor = WavePalette.downloadTideColor(isDark: isDark, tide: ptDownTide)
+            let ptUpColor = WavePalette.uploadTideColor(isDark: isDark, tide: ptUpTide)
+
+            let ptDownFillA: CGFloat = isDark
+                ? Self.lerp(0.15, 0.48, ptDownTide)
+                : Self.lerp(0.14, 0.44, ptDownTide)
+            let ptUpFillA: CGFloat = isDark
+                ? Self.lerp(0.12, 0.36, ptUpTide)
+                : Self.lerp(0.11, 0.34, ptUpTide)
+
+            let ptDownStrokeA: CGFloat = isDark
+                ? Self.lerp(0.86, 1.00, ptDownTide)
+                : Self.lerp(0.88, 1.00, ptDownTide)
+            let ptUpStrokeA: CGFloat = Self.lerp(0.80, 1.00, ptUpTide)
+
+            downloadFillColors.append(ptDownColor.withAlphaComponent(ptDownFillA).cgColor)
+            uploadFillColors.append(ptUpColor.withAlphaComponent(ptUpFillA).cgColor)
+            downloadStrokeColors.append(ptDownColor.withAlphaComponent(ptDownStrokeA).cgColor)
+            uploadStrokeColors.append(ptUpColor.withAlphaComponent(ptUpStrokeA).cgColor)
+
+            if isDark {
+                let downStrength = CGFloat(pow(Double(ptDownTide), 1.25))
+                let upStrength = CGFloat(pow(Double(ptUpTide), 1.25))
+                downloadHaloInnerColors.append(ptDownColor.withAlphaComponent(Self.lerp(0.0, 0.16, downStrength)).cgColor)
+                downloadHaloOuterColors.append(ptDownColor.withAlphaComponent(Self.lerp(0.0, 0.07, downStrength)).cgColor)
+                uploadHaloInnerColors.append(ptUpColor.withAlphaComponent(Self.lerp(0.0, 0.13, upStrength)).cgColor)
+                uploadHaloOuterColors.append(ptUpColor.withAlphaComponent(Self.lerp(0.0, 0.055, upStrength)).cgColor)
+            }
         }
 
-        let uploadPath = buildSmoothPath(coords: uploadCoords)
-        let downloadPath = buildSmoothPath(coords: downloadCoords)
+        let uploadPath = hasUploadActivity ? buildSmoothPath(coords: uploadCoords) : nil
+        let downloadPath = hasDownloadActivity ? buildSmoothPath(coords: downloadCoords) : nil
+        let downLineWidth: CGFloat = Self.lerp(1.50, 2.05, downWindowTide)
+        let upLineWidth: CGFloat = Self.lerp(1.30, 1.70, upWindowTide)
 
-        // Independent Light / Dark calibration:
-        // Download (protagonist Glacier Blue): 1 MB/s -> 50 MB/s
-        let downFillTopAlpha: CGFloat = isDark
-            ? Self.lerp(0.08, 0.44, downTide)
-            : Self.lerp(0.08, 0.40, downTide)
-        let downFillMidAlpha: CGFloat = isDark
-            ? Self.lerp(0.02, 0.16, downTide)
-            : Self.lerp(0.02, 0.14, downTide)
-        let downStrokeAlpha: CGFloat = isDark
-            ? Self.lerp(0.68, 1.00, downTide)
-            : Self.lerp(0.66, 1.00, downTide)
-        let downLineWidth: CGFloat = Self.lerp(1.15, 1.75, downTide)
-        let downGlowAlpha: CGFloat = isDark
-            ? Self.lerp(0.0, 0.45, CGFloat(pow(Double(downTide), 1.3)))
-            : 0.0
-        let downGlowBlur: CGFloat = isDark ? Self.lerp(0.0, 4.5, downTide) : 0.0
-
-        // Upload (subordinate Silver Mist): 1 MB/s -> 15 MB/s
-        let upFillTopAlpha: CGFloat = isDark
-            ? Self.lerp(0.06, 0.19, upTide)
-            : Self.lerp(0.05, 0.17, upTide)
-        let upFillMidAlpha: CGFloat = isDark
-            ? Self.lerp(0.015, 0.06, upTide)
-            : Self.lerp(0.012, 0.05, upTide)
-        let upStrokeAlpha: CGFloat = isDark
-            ? Self.lerp(0.48, 0.86, upTide)
-            : Self.lerp(0.46, 0.84, upTide)
-        let upLineWidth: CGFloat = Self.lerp(1.00, 1.38, upTide)
-
-        // Pass 1: Soft translucent area fills with horizontal edge fade
+        // Pass 1: Per-point horizontal speed-gradient area fills with vertical fade & horizontal edge feathering
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        drawWaveFill(
-            strokePath: uploadPath,
-            coords: uploadCoords,
-            crestY: max(maxUploadY, plotBottom + 6.0),
-            baseY: 0,
-            color: uploadTint,
-            topAlpha: upFillTopAlpha,
-            midAlpha: upFillMidAlpha,
-            in: ctx
-        )
-        drawWaveFill(
-            strokePath: downloadPath,
-            coords: downloadCoords,
-            crestY: max(maxDownloadY, plotBottom + 6.0),
-            baseY: 0,
-            color: downloadTint,
-            topAlpha: downFillTopAlpha,
-            midAlpha: downFillMidAlpha,
-            in: ctx
-        )
-        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
+        if let uploadPath {
+            drawGradientWaveFill(
+                strokePath: uploadPath,
+                coords: uploadCoords,
+                crestY: max(maxUploadY, plotBottom + 6.0),
+                baseY: 0,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                colors: uploadFillColors,
+                locations: locations,
+                in: ctx
+            )
+        }
+        if let downloadPath {
+            drawGradientWaveFill(
+                strokePath: downloadPath,
+                coords: downloadCoords,
+                crestY: max(maxDownloadY, plotBottom + 6.0),
+                baseY: 0,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                colors: downloadFillColors,
+                locations: locations,
+                in: ctx
+            )
+        }
+        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.16, rightFadeRatio: 0.05)
         ctx.endTransparencyLayer()
 
-        // Pass 2: Wave strokes softened along the flat y=0 floor so idle stretches whisper instead of looking like a progress bar
+        // Pass 2: Per-point horizontal speed-gradient strokes (plus soft 2-layer feathered Dark Mode crest halo)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        drawWaveStroke(
-            path: uploadPath,
-            color: uploadTint.withAlphaComponent(upStrokeAlpha),
-            lineWidth: upLineWidth,
-            in: ctx
-        )
-        drawWaveStroke(
-            path: downloadPath,
-            color: downloadTint.withAlphaComponent(downStrokeAlpha),
-            lineWidth: downLineWidth,
-            glowColor: downGlowAlpha > 0.01 ? downloadTint.withAlphaComponent(downGlowAlpha).cgColor : nil,
-            glowBlur: downGlowBlur,
-            in: ctx
-        )
+        if let uploadPath {
+            if isDark && upWindowTide > 0.02 {
+                drawGradientWaveStroke(
+                    path: uploadPath,
+                    lineWidth: upLineWidth + 2.8,
+                    plotLeft: plotLeft,
+                    plotRight: plotRight,
+                    colors: uploadHaloOuterColors,
+                    locations: locations,
+                    in: ctx
+                )
+                drawGradientWaveStroke(
+                    path: uploadPath,
+                    lineWidth: upLineWidth + 1.4,
+                    plotLeft: plotLeft,
+                    plotRight: plotRight,
+                    colors: uploadHaloInnerColors,
+                    locations: locations,
+                    in: ctx
+                )
+            }
+            drawGradientWaveStroke(
+                path: uploadPath,
+                lineWidth: upLineWidth,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                colors: uploadStrokeColors,
+                locations: locations,
+                in: ctx
+            )
+        }
+        if let downloadPath {
+            if isDark && downWindowTide > 0.02 {
+                drawGradientWaveStroke(
+                    path: downloadPath,
+                    lineWidth: downLineWidth + 3.0,
+                    plotLeft: plotLeft,
+                    plotRight: plotRight,
+                    colors: downloadHaloOuterColors,
+                    locations: locations,
+                    in: ctx
+                )
+                drawGradientWaveStroke(
+                    path: downloadPath,
+                    lineWidth: downLineWidth + 1.5,
+                    plotLeft: plotLeft,
+                    plotRight: plotRight,
+                    colors: downloadHaloInnerColors,
+                    locations: locations,
+                    in: ctx
+                )
+            }
+            drawGradientWaveStroke(
+                path: downloadPath,
+                lineWidth: downLineWidth,
+                plotLeft: plotLeft,
+                plotRight: plotRight,
+                colors: downloadStrokeColors,
+                locations: locations,
+                in: ctx
+            )
+        }
         applyFloorQuietFade(
             in: ctx,
             floorY: plotBottom,
-            fullBrightY: plotBottom + 4.5,
-            floorAlpha: isDark ? 0.20 : 0.28
+            fullBrightY: plotBottom + 3.5,
+            floorAlpha: isDark ? 0.20 : 0.24
         )
-        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.22, rightFadeRatio: 0.06)
+        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.16, rightFadeRatio: 0.05)
         ctx.endTransparencyLayer()
     }
 
@@ -777,62 +885,89 @@ private final class WaveSparklineView: NSView {
         return path
     }
 
-    private func drawWaveFill(
+    private func drawGradientWaveFill(
         strokePath: CGMutablePath,
         coords: [CGPoint],
         crestY: CGFloat,
         baseY: CGFloat,
-        color: NSColor,
-        topAlpha: CGFloat,
-        midAlpha: CGFloat,
+        plotLeft: CGFloat,
+        plotRight: CGFloat,
+        colors: [CGColor],
+        locations: [CGFloat],
         in ctx: CGContext
     ) {
-        guard let first = coords.first, let last = coords.last else { return }
+        guard let first = coords.first, let last = coords.last,
+              let horizontalGradient = CGGradient(
+                  colorsSpace: Self.deviceRGB,
+                  colors: colors as CFArray,
+                  locations: locations
+              ) else { return }
+
         let fillPath = strokePath.mutableCopy() ?? CGMutablePath()
         fillPath.addLine(to: CGPoint(x: last.x, y: baseY))
         fillPath.addLine(to: CGPoint(x: first.x, y: baseY))
         fillPath.closeSubpath()
 
-        let topFill = color.withAlphaComponent(topAlpha).cgColor
-        let midFill = color.withAlphaComponent(midAlpha).cgColor
-        let bottomFill = color.withAlphaComponent(0.0).cgColor
-
         ctx.saveGState()
         ctx.addPath(fillPath)
         ctx.clip()
-        if let gradient = CGGradient(
+
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.drawLinearGradient(
+            horizontalGradient,
+            start: CGPoint(x: plotLeft, y: 0),
+            end: CGPoint(x: plotRight, y: 0),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
+
+        ctx.setBlendMode(.destinationIn)
+        let topMask = NSColor.white.withAlphaComponent(1.0).cgColor
+        let midMask = NSColor.white.withAlphaComponent(0.36).cgColor
+        let bottomMask = NSColor.white.withAlphaComponent(0.0).cgColor
+        if let verticalMask = CGGradient(
             colorsSpace: Self.deviceRGB,
-            colors: [topFill, midFill, bottomFill] as CFArray,
-            locations: [0.0, 0.52, 1.0]
+            colors: [topMask, midMask, bottomMask] as CFArray,
+            locations: [0.0, 0.55, 1.0]
         ) {
             ctx.drawLinearGradient(
-                gradient,
+                verticalMask,
                 start: CGPoint(x: 0, y: crestY),
                 end: CGPoint(x: 0, y: baseY),
-                options: [.drawsBeforeStartLocation]
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
             )
         }
+        ctx.endTransparencyLayer()
         ctx.restoreGState()
     }
 
-    private func drawWaveStroke(
+    private func drawGradientWaveStroke(
         path: CGMutablePath,
-        color: NSColor,
         lineWidth: CGFloat,
-        glowColor: CGColor? = nil,
-        glowBlur: CGFloat = 0,
+        plotLeft: CGFloat,
+        plotRight: CGFloat,
+        colors: [CGColor],
+        locations: [CGFloat],
         in ctx: CGContext
     ) {
+        guard let gradient = CGGradient(
+            colorsSpace: Self.deviceRGB,
+            colors: colors as CFArray,
+            locations: locations
+        ) else { return }
+
         ctx.saveGState()
-        if let glowColor, glowBlur > 0 {
-            ctx.setShadow(offset: .zero, blur: glowBlur, color: glowColor)
-        }
         ctx.addPath(path)
-        ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(lineWidth)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
-        ctx.strokePath()
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+        ctx.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: plotLeft, y: 0),
+            end: CGPoint(x: plotRight, y: 0),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
         ctx.restoreGState()
     }
 }
