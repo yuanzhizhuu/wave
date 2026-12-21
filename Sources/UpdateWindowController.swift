@@ -189,6 +189,7 @@ final class UpdateWindowController: NSWindowController {
 
     func present(
         mode: Mode,
+        stealFocus: Bool = true,
         onDownload: (() -> Void)? = nil,
         onSkip: (() -> Void)? = nil,
         onOpenReleases: (() -> Void)? = nil
@@ -215,13 +216,15 @@ final class UpdateWindowController: NSWindowController {
             presentInteractiveCard(
                 in: panel,
                 mode: .updateAvailable(currentVersion: currentVersion, release: release),
-                width: release.notes.isEmpty ? 300 : 332
+                width: release.notes.isEmpty ? 300 : 332,
+                stealFocus: stealFocus
             )
         case .error(let message):
             presentInteractiveCard(
                 in: panel,
                 mode: .error(message: message),
-                width: 300
+                width: 300,
+                stealFocus: stealFocus
             )
         }
     }
@@ -332,7 +335,7 @@ final class UpdateWindowController: NSWindowController {
 
     // MARK: - 2. Interactive Liquid Glass Card (Update Available / Error)
 
-    private func presentInteractiveCard(in panel: GlassCardPanel, mode: Mode, width: CGFloat) {
+    private func presentInteractiveCard(in panel: GlassCardPanel, mode: Mode, width: CGFloat, stealFocus: Bool) {
         let (inner, widthConstraint) = buildCardView(for: mode, width: width)
         inner.layoutSubtreeIfNeeded()
         let cardSize = NSSize(width: width, height: ceil(inner.fittingSize.height))
@@ -340,7 +343,7 @@ final class UpdateWindowController: NSWindowController {
 
         let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: 26)
 
-        panel.allowsKeyFocus = true
+        panel.allowsKeyFocus = stealFocus
         panel.isMovableByWindowBackground = true
         panel.onDismissClick = nil
         panel.setContentSize(windowSize)
@@ -348,9 +351,13 @@ final class UpdateWindowController: NSWindowController {
         positionOpticalCenter(panel)
 
         panel.alphaValue = 0
-        NSApp.activate(ignoringOtherApps: true)
-        panel.orderFrontRegardless()
-        panel.makeKeyAndOrderFront(nil)
+        if stealFocus {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.orderFrontRegardless()
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18

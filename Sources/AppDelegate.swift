@@ -15,8 +15,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var displayStyle: DisplayStyle
         var arrowStyle: ArrowStyle
         var selectedInterfaceBSDName: String
-        var isScreenAsleep: Bool
+        var isSystemAsleep: Bool
+        var isDisplayAsleep: Bool
         var isMenuOpen: Bool
+
+        var isPausedForSleep: Bool {
+            isSystemAsleep || isDisplayAsleep
+        }
     }
 
     private var statusItem: NSStatusItem!
@@ -50,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let updateChecker = UpdateChecker()
     private lazy var updateWindowController = UpdateWindowController()
     private var dailyUpdateTimer: DispatchSourceTimer?
+    private var wakeUpdateWorkItem: DispatchWorkItem?
 
     /// Dedicated utility-QoS serial queue (scheduled on Efficiency Cores on Apple Silicon).
     private let monitorQueue = DispatchQueue(label: "com.wave.monitor", qos: .utility)
@@ -78,7 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             displayStyle: settings.displayStyle,
             arrowStyle: settings.arrowStyle,
             selectedInterfaceBSDName: settings.selectedInterfaceBSDName,
-            isScreenAsleep: false,
+            isSystemAsleep: false,
+            isDisplayAsleep: false,
             isMenuOpen: false
         )
 
@@ -132,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wakeUpdateWorkItem?.cancel()
+        wakeUpdateWorkItem = nil
         dailyUpdateTimer?.cancel()
         dailyUpdateTimer = nil
         monitorQueue.sync {
@@ -413,10 +422,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         canvasSize: NSSize(width: 12, height: 12),
         dotSize: 6.5
     )
+    private static let highlightedUpdateDotImage: NSImage = makeStatusDotImage(
+        color: NSColor.white.withAlphaComponent(0.92),
+        canvasSize: NSSize(width: 12, height: 12),
+        dotSize: 6.5
+    )
 
     private static let connectedDotImage: NSImage = makeStatusDotImage(color: .systemGreen)
     private static let disconnectedDotImage: NSImage = makeStatusDotImage(color: .tertiaryLabelColor)
     private static let emptyDotSpacerImage: NSImage = makeStatusDotImage(color: nil)
+
+    private func updateCheckUpdatesDotHighlight(_ highlighted: Bool) {
+        guard checkUpdatesItem.state == .on else { return }
+        checkUpdatesItem.onStateImage = highlighted ? Self.highlightedUpdateDotImage : Self.updateDotImage
+    }
 
     private func refreshUpdateMenuItemOnMain() {
         if updateChecker.isChecking {
@@ -428,8 +447,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             checkUpdatesItem.isEnabled = false
         } else if let release = updateChecker.availableRelease,
                   updateChecker.skippedVersion != release.version {
-            checkUpdatesItem.onStateImage = Self.updateDotImage
             checkUpdatesItem.state = .on
+            updateCheckUpdatesDotHighlight(isMenuItemHighlighted(checkUpdatesItem))
             checkUpdatesItem.title = ""
             checkUpdatesItem.isEnabled = true
             applyMenuTitle(
@@ -515,10 +534,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func observeSystemLifecycle() {
         let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(self, selector: #selector(handleScreenSleep), name: NSWorkspace.willSleepNotification, object: nil)
-        nc.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.didWakeNotification, object: nil)
-        nc.addObserver(self, selector: #selector(handleScreenSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
-        nc.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleSystemSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleSystemWake), name: NSWorkspace.didWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleDisplaySleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleDisplayWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
     }
 
     // MARK: - Background Monitor Queue
@@ -527,7 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorTimer?.cancel()
         monitorTimer = nil
 
-        guard !monitorConfig.isScreenAsleep else { return }
+        guard !monitorConfig.isPausedForSleep else { return }
 
         let interval = monitorConfig.refreshInterval
         if fastFirstTick && interval > 0.5 {
@@ -605,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleTopologyChangeOnMonitorQueue() {
-        guard !monitorConfig.isScreenAsleep else { return }
+        guard !monitorConfig.isPausedForSleep else { return }
         let info = monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
         let wasOffline = lastNetworkInfo.isOffline
         lastNetworkInfo = info
@@ -632,7 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tickOnMonitorQueue() {
-        guard !monitorConfig.isScreenAsleep else { return }
+        guard !monitorConfig.isPausedForSleep else { return }
 
         guard let sample = monitor.sample(
             expectedInterval: monitorConfig.refreshInterval,
@@ -801,13 +820,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func clearHighlight(for menu: NSMenu) {
         let key = ObjectIdentifier(menu)
-        if let previous = highlightedItemsByMenu.removeValue(forKey: key),
-           let parts = menuTitleParts[ObjectIdentifier(previous)] {
-            previous.attributedTitle = styledMenuTitle(
-                label: parts.label,
-                accessory: parts.accessory,
-                highlighted: false
-            )
+        if let previous = highlightedItemsByMenu.removeValue(forKey: key) {
+            if previous === checkUpdatesItem {
+                updateCheckUpdatesDotHighlight(false)
+            }
+            if let parts = menuTitleParts[ObjectIdentifier(previous)] {
+                previous.attributedTitle = styledMenuTitle(
+                    label: parts.label,
+                    accessory: parts.accessory,
+                    highlighted: false
+                )
+            }
         }
     }
 
@@ -844,17 +867,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menu === self.menu else { return }
         refreshStaticMenuLabelsOnMain()
 
+        // Apply latest in-memory history synchronously before AppKit draws frame 1 (zero stale-frame flash).
+        let immediateSnapshot: MenuHeaderSnapshot = monitorQueue.sync {
+            monitorConfig.isMenuOpen = true
+            return makeMenuHeaderSnapshotOnMonitorQueue()
+        }
+        menuHeaderView.update(snapshot: immediateSnapshot)
+
         monitorQueue.async { [weak self] in
             guard let self else { return }
-            self.monitorConfig.isMenuOpen = true
+            let previousInfo = self.lastNetworkInfo
             self.monitor.refreshPhysicalInterfaces()
-            self.lastNetworkInfo = self.monitor.activeNetworkInfo(
+            let updatedInfo = self.monitor.activeNetworkInfo(
                 onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
             )
+            self.lastNetworkInfo = updatedInfo
             let allInterfaces = self.monitor.currentInterfaceStatuses()
-            let headerSnapshot = self.makeMenuHeaderSnapshotOnMonitorQueue()
+            let updatedHeaderSnapshot = (updatedInfo != previousInfo && self.monitorConfig.isMenuOpen)
+                ? self.makeMenuHeaderSnapshotOnMonitorQueue()
+                : nil
             DispatchQueue.main.async {
-                self.menuHeaderView.update(snapshot: headerSnapshot)
+                if let updatedHeaderSnapshot {
+                    self.menuHeaderView.update(snapshot: updatedHeaderSnapshot)
+                }
                 self.rebuildScopeSubmenuOnMain(allInterfaces: allInterfaces)
             }
         }
@@ -864,13 +899,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard isTrackedStyledMenu(menu) else { return }
 
         let key = ObjectIdentifier(menu)
-        if let previous = highlightedItemsByMenu[key], previous !== item,
-           let parts = menuTitleParts[ObjectIdentifier(previous)] {
-            previous.attributedTitle = styledMenuTitle(
-                label: parts.label,
-                accessory: parts.accessory,
-                highlighted: false
-            )
+        if let previous = highlightedItemsByMenu[key], previous !== item {
+            if previous === checkUpdatesItem {
+                updateCheckUpdatesDotHighlight(false)
+            }
+            if let parts = menuTitleParts[ObjectIdentifier(previous)] {
+                previous.attributedTitle = styledMenuTitle(
+                    label: parts.label,
+                    accessory: parts.accessory,
+                    highlighted: false
+                )
+            }
         }
 
         if let item {
@@ -879,13 +918,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             highlightedItemsByMenu.removeValue(forKey: key)
         }
 
-        if let current = item, current.isEnabled,
-           let parts = menuTitleParts[ObjectIdentifier(current)] {
-            current.attributedTitle = styledMenuTitle(
-                label: parts.label,
-                accessory: parts.accessory,
-                highlighted: true
-            )
+        if let current = item, current.isEnabled {
+            if current === checkUpdatesItem {
+                updateCheckUpdatesDotHighlight(true)
+            }
+            if let parts = menuTitleParts[ObjectIdentifier(current)] {
+                current.attributedTitle = styledMenuTitle(
+                    label: parts.label,
+                    accessory: parts.accessory,
+                    highlighted: true
+                )
+            }
         }
     }
 
@@ -1003,33 +1046,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLoginItem.state = settings.isLaunchAtLoginEnabled ? .on : .off
     }
 
-    @objc private func handleScreenSleep() {
-        monitorQueue.async { [weak self] in
-            guard let self else { return }
-            self.monitorConfig.isScreenAsleep = true
-            self.rescheduleTimerOnMonitorQueue()
-            self.resetDisplayedRatesOnMonitorQueue()
+    private func pauseForSleepOnMonitorQueue() {
+        rescheduleTimerOnMonitorQueue()
+        resetDisplayedRatesOnMonitorQueue()
+        DispatchQueue.main.async { [weak self] in
+            self?.wakeUpdateWorkItem?.cancel()
+            self?.wakeUpdateWorkItem = nil
         }
     }
 
-    @objc private func handleWake() {
-        monitorQueue.async { [weak self] in
-            guard let self else { return }
-            self.monitorConfig.isScreenAsleep = false
-            self.speedHistory.clear()
-            self.monitor.refreshPhysicalInterfaces()
-            self.monitor.resetBaseline()
-            _ = self.monitor.sample(
-                expectedInterval: self.monitorConfig.refreshInterval,
-                onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
-            )
-            self.resetDisplayedRatesOnMonitorQueue()
-            self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
-        }
+    private func resumeFromSleepOnMonitorQueue() {
+        speedHistory.clear()
+        monitor.refreshPhysicalInterfaces()
+        monitor.resetBaseline()
+        _ = monitor.sample(
+            expectedInterval: monitorConfig.refreshInterval,
+            onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName
+        )
+        resetDisplayedRatesOnMonitorQueue()
+        rescheduleTimerOnMonitorQueue(fastFirstTick: true)
 
         // Re-check after wake only if 24h have elapsed since the last successful check.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) { [weak self] in
-            self?.triggerAutomaticUpdateCheck(force: false)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.wakeUpdateWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.triggerAutomaticUpdateCheck(force: false)
+            }
+            self.wakeUpdateWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: work)
+        }
+    }
+
+    @objc private func handleSystemSleep() {
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            let wasPaused = self.monitorConfig.isPausedForSleep
+            self.monitorConfig.isSystemAsleep = true
+            if !wasPaused {
+                self.pauseForSleepOnMonitorQueue()
+            }
+        }
+    }
+
+    @objc private func handleDisplaySleep() {
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            let wasPaused = self.monitorConfig.isPausedForSleep
+            self.monitorConfig.isDisplayAsleep = true
+            if !wasPaused {
+                self.pauseForSleepOnMonitorQueue()
+            }
+        }
+    }
+
+    @objc private func handleSystemWake() {
+        let isMainDisplayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            let wasPaused = self.monitorConfig.isPausedForSleep
+            self.monitorConfig.isSystemAsleep = false
+            // Stay paused during Dark Wake (Power Nap / background push with display still off).
+            if !isMainDisplayAsleep {
+                self.monitorConfig.isDisplayAsleep = false
+            }
+            if wasPaused && !self.monitorConfig.isPausedForSleep {
+                self.resumeFromSleepOnMonitorQueue()
+            }
+        }
+    }
+
+    @objc private func handleDisplayWake() {
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            let wasPaused = self.monitorConfig.isPausedForSleep
+            self.monitorConfig.isDisplayAsleep = false
+            self.monitorConfig.isSystemAsleep = false
+            if wasPaused && !self.monitorConfig.isPausedForSleep {
+                self.resumeFromSleepOnMonitorQueue()
+            }
         }
     }
 
@@ -1073,21 +1168,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func triggerAutomaticUpdateCheck(force: Bool) {
         monitorQueue.async { [weak self] in
-            guard let self, !self.monitorConfig.isScreenAsleep else { return }
+            guard let self, !self.monitorConfig.isPausedForSleep else { return }
             self.updateChecker.checkAutomatically(force: force) { [weak self] release in
                 guard let self else { return }
                 self.refreshUpdateMenuItemOnMain()
                 if self.updateChecker.shouldAutoPrompt(for: release) {
                     self.updateChecker.markAutoPrompted(version: release.version)
-                    self.presentUpdateAvailableWindow(release)
+                    self.presentUpdateAvailableWindow(release, stealFocus: false)
                 }
             }
         }
     }
 
-    private func presentUpdateAvailableWindow(_ release: ReleaseInfo) {
+    private func presentUpdateAvailableWindow(_ release: ReleaseInfo, stealFocus: Bool = true) {
         updateWindowController.present(
             mode: .updateAvailable(currentVersion: updateChecker.currentVersion, release: release),
+            stealFocus: stealFocus,
             onDownload: {
                 NSWorkspace.shared.open(release.releaseURL)
             },

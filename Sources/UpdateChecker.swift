@@ -44,9 +44,6 @@ final class UpdateChecker {
         let prerelease: Bool?
     }
 
-    private let session: URLSession
-    private let redirectSession: URLSession
-    private let noRedirectDelegate = NoRedirectDelegate()
     private let defaults: UserDefaults
     private(set) var isChecking = false
     private(set) var availableRelease: ReleaseInfo?
@@ -86,19 +83,16 @@ final class UpdateChecker {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    private static func makeEphemeralConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
-        self.session = URLSession(configuration: config)
-        self.redirectSession = URLSession(configuration: config, delegate: noRedirectDelegate, delegateQueue: nil)
-    }
-
-    deinit {
-        session.invalidateAndCancel()
-        redirectSession.invalidateAndCancel()
+        return config
     }
 
     /// Performs a silent background check (on app launch when `force == true`, or once every 24 hours).
@@ -148,6 +142,11 @@ final class UpdateChecker {
         request.httpMethod = "HEAD"
         request.setValue("Wave/\(current)", forHTTPHeaderField: "User-Agent")
 
+        let redirectSession = URLSession(
+            configuration: Self.makeEphemeralConfiguration(),
+            delegate: NoRedirectDelegate(),
+            delegateQueue: nil
+        )
         let task = redirectSession.dataTask(with: request) { [weak self] _, response, error in
             guard let self else { return }
 
@@ -178,6 +177,7 @@ final class UpdateChecker {
             self.performAPIFallback(currentVersion: current)
         }
         task.resume()
+        redirectSession.finishTasksAndInvalidate()
     }
 
     private func enrichWithReleaseNotes(for release: ReleaseInfo) {
@@ -186,7 +186,8 @@ final class UpdateChecker {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Wave/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let task = session.dataTask(with: request) { [weak self] data, response, _ in
+        let apiSession = URLSession(configuration: Self.makeEphemeralConfiguration())
+        let task = apiSession.dataTask(with: request) { [weak self] data, response, _ in
             guard let self else { return }
             if let http = response as? HTTPURLResponse,
                http.statusCode == 200,
@@ -205,6 +206,7 @@ final class UpdateChecker {
             }
         }
         task.resume()
+        apiSession.finishTasksAndInvalidate()
     }
 
     private func performAPIFallback(currentVersion: String) {
@@ -212,7 +214,8 @@ final class UpdateChecker {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Wave/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        let apiSession = URLSession(configuration: Self.makeEphemeralConfiguration())
+        let task = apiSession.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             let result: UpdateCheckResult
             if let error {
@@ -227,6 +230,7 @@ final class UpdateChecker {
             self.finishCheck(with: result)
         }
         task.resume()
+        apiSession.finishTasksAndInvalidate()
     }
 
     private func finishCheck(with result: UpdateCheckResult) {

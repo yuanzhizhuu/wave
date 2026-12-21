@@ -940,24 +940,66 @@ private final class NetworkIdentityRowView: NSView {
             ))
         } else {
             let ifaceName = networkInfo.interfaceDisplayName ?? L("header.network")
-            title.append(NSAttributedString(
-                string: ifaceName,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                    .foregroundColor: NSColor.labelColor,
+            let ifaceFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            let ifaceAttrs: [NSAttributedString.Key: Any] = [
+                .font: ifaceFont,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ]
+
+            if let ip = networkInfo.localIPv4, !ip.isEmpty {
+                let ipFont = NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular)
+                let ipAttrs: [NSAttributedString.Key: Any] = [
+                    .font: ipFont,
+                    .foregroundColor: NSColor.secondaryLabelColor,
                     .paragraphStyle: paragraph
                 ]
-            ))
-            if let ip = networkInfo.localIPv4 {
-                title.append(NSAttributedString(
-                    string: "  \(ip)",
-                    attributes: [
-                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular),
-                        .foregroundColor: NSColor.secondaryLabelColor,
-                        .paragraphStyle: paragraph
-                    ]
-                ))
+
+                let combined = NSMutableAttributedString(string: ifaceName, attributes: ifaceAttrs)
+                combined.append(NSAttributedString(string: "  \(ip)", attributes: ipAttrs))
+                let combinedSize = combined.size()
+
+                if combinedSize.width <= availableWidth {
+                    let textRect = NSRect(
+                        x: textX,
+                        y: midY - combinedSize.height * 0.5,
+                        width: availableWidth,
+                        height: combinedSize.height
+                    )
+                    combined.draw(in: textRect)
+                } else {
+                    // Preserve the full LAN IPv4 address when interface names are long (e.g., USB/Thunderbolt Ethernet).
+                    let ipAttr = NSAttributedString(string: ip, attributes: ipAttrs)
+                    let ipSize = ipAttr.size()
+                    let gap: CGFloat = 6.0
+                    let ifaceAttr = NSAttributedString(string: ifaceName, attributes: ifaceAttrs)
+                    let ifaceSize = ifaceAttr.size()
+                    let maxIfaceWidth = max(24.0, availableWidth - ceil(ipSize.width) - gap)
+                    let drawnIfaceWidth = min(ceil(ifaceSize.width), maxIfaceWidth)
+
+                    let ifaceY = midY - ifaceSize.height * 0.5
+                    let ifaceRect = NSRect(
+                        x: textX,
+                        y: ifaceY,
+                        width: drawnIfaceWidth,
+                        height: ifaceSize.height
+                    )
+                    ifaceAttr.draw(in: ifaceRect)
+
+                    let ipX = textX + drawnIfaceWidth + gap
+                    let ipY = ifaceY - ifaceFont.descender + ipFont.descender
+                    let ipRect = NSRect(
+                        x: ipX,
+                        y: ipY,
+                        width: max(0, rightEdge - ipX),
+                        height: ipSize.height
+                    )
+                    ipAttr.draw(in: ipRect)
+                }
+                return
             }
+
+            title.append(NSAttributedString(string: ifaceName, attributes: ifaceAttrs))
         }
 
         let textSize = title.size()
@@ -982,6 +1024,7 @@ final class MenuHeaderView: NSView {
     override init(frame frameRect: NSRect) {
         let size = (frameRect.size == .zero) ? Self.defaultSize : frameRect.size
         super.init(frame: NSRect(origin: .zero, size: size))
+        autoresizingMask = [.width]
         setupSubviews()
     }
 
@@ -989,14 +1032,23 @@ final class MenuHeaderView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func setupSubviews() {
+    override func layout() {
+        super.layout()
+        layoutSubviews()
+    }
+
+    private func layoutSubviews() {
         let textInset: CGFloat = 14.0
-        let contentWidth = bounds.width - textInset * 2.0
+        let contentWidth = max(120.0, bounds.width - textInset * 2.0)
 
         // Compact 82pt rhythm: eliminates empty forehead above low waves while staying airy and aligned
         identityRow.frame = NSRect(x: textInset - 6.0, y: 2.0, width: contentWidth + 12.0, height: 22.0)
-        sparklineView.frame = NSRect(x: 8.0, y: 26.0, width: bounds.width - 16.0, height: 34.0)
+        sparklineView.frame = NSRect(x: 8.0, y: 26.0, width: max(120.0, bounds.width - 16.0), height: 34.0)
         topStrip.frame = NSRect(x: textInset, y: 63.0, width: contentWidth, height: 16.0)
+    }
+
+    private func setupSubviews() {
+        layoutSubviews()
 
         sparklineView.onHoverChange = { [weak self] hovering in
             self?.topStrip.setShowingHoverCaption(hovering, animated: true)

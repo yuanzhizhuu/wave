@@ -81,11 +81,11 @@ final class NetworkMonitor {
             release: nil,
             copyDescription: nil
         )
-        let callback: SCDynamicStoreCallBack = { _, _, info in
+        let callback: SCDynamicStoreCallBack = { _, changedKeys, info in
             guard let info else { return }
             let monitor = Unmanaged<NetworkMonitor>.fromOpaque(info).takeUnretainedValue()
-            monitor.refreshConnectionState()
-            monitor.onTopologyChange?()
+            let keys = (changedKeys as? [String]) ?? []
+            monitor.handleDynamicStoreChange(changedKeys: keys)
         }
         if let store = SCDynamicStoreCreate(nil, "com.wave.monitor" as CFString, callback, &context) {
             let patterns = [
@@ -115,6 +115,45 @@ final class NetworkMonitor {
         previousCounters.removeAll(keepingCapacity: true)
     }
 
+    private static func isIgnoredVirtualBSDName(_ bsdName: String) -> Bool {
+        bsdName.hasPrefix("bridge") ||
+        bsdName.hasPrefix("utun") ||
+        bsdName.hasPrefix("lo") ||
+        bsdName.hasPrefix("awdl") ||
+        bsdName.hasPrefix("llw") ||
+        bsdName.hasPrefix("ap") ||
+        bsdName.hasPrefix("anpi") ||
+        bsdName.hasPrefix("feth") ||
+        bsdName.hasPrefix("vmenet") ||
+        bsdName.hasPrefix("gif") ||
+        bsdName.hasPrefix("stf") ||
+        bsdName.hasPrefix("ipsec") ||
+        bsdName.hasPrefix("ppp")
+    }
+
+    private func handleDynamicStoreChange(changedKeys: [String]) {
+        let knownBSDNames = Set(cachedPhysicalInterfaces.map(\.bsdName))
+        var needsInterfaceRescan = false
+
+        for key in changedKeys {
+            // Expected format: "State:/Network/Interface/<bsdName>/IPv4" or ".../IPv6"
+            let parts = key.split(separator: "/")
+            guard parts.count >= 4 else { continue }
+            let bsdName = String(parts[3])
+            if !knownBSDNames.contains(bsdName), !Self.isIgnoredVirtualBSDName(bsdName) {
+                needsInterfaceRescan = true
+                break
+            }
+        }
+
+        if needsInterfaceRescan {
+            refreshPhysicalInterfaces()
+        } else {
+            refreshConnectionState()
+        }
+        onTopologyChange?()
+    }
+
     /// Discovers real hardware network interfaces, cleans localized names,
     /// and resolves which physical interfaces currently hold routable IP addresses.
     func refreshPhysicalInterfaces() {
@@ -135,17 +174,7 @@ final class NetworkMonitor {
 
                 guard isPhysicalType else { continue }
 
-                if bsdName.hasPrefix("bridge") ||
-                    bsdName.hasPrefix("utun") ||
-                    bsdName.hasPrefix("lo") ||
-                    bsdName.hasPrefix("awdl") ||
-                    bsdName.hasPrefix("llw") ||
-                    bsdName.hasPrefix("ap") ||
-                    bsdName.hasPrefix("anpi") ||
-                    bsdName.hasPrefix("feth") ||
-                    bsdName.hasPrefix("vmenet") ||
-                    bsdName.hasPrefix("gif") ||
-                    bsdName.hasPrefix("stf") {
+                if Self.isIgnoredVirtualBSDName(bsdName) {
                     continue
                 }
 
@@ -386,12 +415,11 @@ final class NetworkMonitor {
         var succeeded = false
 
         for _ in 0..<3 {
-            var length: size_t = 0
-            guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
-                return nil
-            }
-
-            if sysctlBuffer.count < length {
+            if sysctlBuffer.isEmpty {
+                var length: size_t = 0
+                guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
+                    return nil
+                }
                 sysctlBuffer = [UInt8](repeating: 0, count: length + 512)
             }
 
@@ -402,7 +430,12 @@ final class NetworkMonitor {
             }
 
             if errno == ENOMEM {
-                sysctlBuffer = [UInt8](repeating: 0, count: max(sysctlBuffer.count * 2, length + 2048))
+                var needed: size_t = 0
+                if sysctl(&mib, UInt32(mib.count), nil, &needed, nil, 0) == 0, needed > 0 {
+                    sysctlBuffer = [UInt8](repeating: 0, count: max(sysctlBuffer.count * 2, needed + 2048))
+                } else {
+                    sysctlBuffer = [UInt8](repeating: 0, count: sysctlBuffer.count * 2)
+                }
                 continue
             }
             return nil
