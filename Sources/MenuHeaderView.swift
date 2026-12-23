@@ -79,7 +79,7 @@ enum WaveSparklineScale {
         1, 10, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400
     ]
     private static let anchorHeightsPt: [Double] = [
-        1, 4, 10, 14, 24, 32, 42, 48, 54, 58, 60
+        1, 3.2, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60
     ]
 
     /// Maps raw bytes/sec to a normalized height ratio in `[0, 1]` relative to `referencePlotHeight`.
@@ -112,7 +112,7 @@ enum WaveSparklineScale {
 
 /// Ergonomic Apple-native Okabe-Ito inspired palette (colorblind-safe, OKLCH-balanced for Light & Dark glass):
 /// Glacier Blue for Download (protagonist), Warm Amber for Upload (high-legibility counterpart).
-private enum WavePalette {
+enum WavePalette {
     static func downloadColor(isDark: Bool) -> NSColor {
         isDark
             ? NSColor(srgbRed: 90.0 / 255.0, green: 162.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0) // #5AA2FF
@@ -403,6 +403,7 @@ private final class WaveSparklineView: NSView {
     private var pendingLivePoints: [SpeedHistoryPoint]?
     private var hoveredX: CGFloat?
     private var hoveredIndex: Int?
+    private var hasDrawnIdleFrame = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -447,13 +448,23 @@ private final class WaveSparklineView: NSView {
     }
 
     private func applyLivePoints(_ points: [SpeedHistoryPoint]) {
+        let wasActive = Self.hasActivity(in: self.points)
+        let isNowActive = Self.hasActivity(in: points)
         self.points = points
-        needsDisplay = true
+
+        // Skip redundant redraws when consecutive idle ticks would paint the exact same hairline.
+        if isNowActive || wasActive || !hasDrawnIdleFrame {
+            if isNowActive {
+                hasDrawnIdleFrame = false
+            }
+            needsDisplay = true
+        }
         emitScrubState()
     }
 
     func resetTransientState() {
         pendingLivePoints = nil
+        hasDrawnIdleFrame = false
         if hoveredX != nil || hoveredIndex != nil {
             hoveredX = nil
             hoveredIndex = nil
@@ -584,6 +595,7 @@ private final class WaveSparklineView: NSView {
 
         if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
             // Whisper-quiet hairline resting directly on the glass when completely idle
+            hasDrawnIdleFrame = true
             let baselineY = plotBottom + 0.5
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             let idlePath = CGMutablePath()

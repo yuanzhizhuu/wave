@@ -200,7 +200,7 @@ func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
 func sparklineNormalizedHeight(forBytesPerSec bytesPerSec: Double) -> CGFloat {
     guard bytesPerSec.isFinite, bytesPerSec >= 1024.0 else { return 0 }
     let anchorsK: [Double] = [1, 10, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400]
-    let anchorsH: [Double] = [1, 4, 10, 14, 24, 32, 42, 48, 54, 58, 60]
+    let anchorsH: [Double] = [1, 3.2, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60]
     let x = bytesPerSec / 1024.0
     if x <= anchorsK[0] { return CGFloat(anchorsH[0] / 64.0) }
     for i in 1..<anchorsK.count where x <= anchorsK[i] {
@@ -353,7 +353,7 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
 
 func renderHero(theme: HeroTheme, appVersion: String) {
     let widthPt: CGFloat = 760
-    let heightPt: CGFloat = 372
+    let heightPt: CGFloat = 400
     let scale: CGFloat = 2.0
     let pixelW = Int(widthPt * scale)
     let pixelH = Int(heightPt * scale)
@@ -493,6 +493,7 @@ func renderHero(theme: HeroTheme, appVersion: String) {
 
     let primaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
     let secondaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.48) : NSColor(calibratedWhite: 0.10, alpha: 0.45)
+    let settingsPreviewText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.64) : NSColor(calibratedWhite: 0.10, alpha: 0.62)
     let chevronColor: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.65) : NSColor(calibratedWhite: 0.15, alpha: 0.65)
     let sepColor = theme.isDark ? makeColor(1, 1, 1, 0.12) : makeColor(0, 0, 0, 0.09)
     let menuFont = NSFont.systemFont(ofSize: 13, weight: .regular)
@@ -512,7 +513,8 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         chevron: Bool = false,
         checked: Bool = false,
         shortcut: String? = nil,
-        highlighted: Bool = false
+        highlighted: Bool = false,
+        previewOverrideColor: NSColor? = nil
     ) {
         if highlighted {
             let hlRect = CGRect(x: rectX + 6, y: yCenter - 13, width: rectW - 12, height: 26)
@@ -524,7 +526,7 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         }
 
         let lblColor: NSColor = highlighted ? .white : primaryText
-        let prvColor: NSColor = highlighted ? NSColor(calibratedWhite: 1.0, alpha: 0.78) : secondaryText
+        let prvColor: NSColor = highlighted ? NSColor(calibratedWhite: 1.0, alpha: 0.78) : (previewOverrideColor ?? secondaryText)
         let chvColor: NSColor = highlighted ? .white : chevronColor
 
         if checked {
@@ -574,9 +576,9 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     rowY -= 19
     drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
 
-    // 4. Expanded Settings Submenu (level with Settings row)
+    // 4. Expanded Settings Submenu (expandable options above single divider, toggles below)
     let subW: CGFloat = 204
-    let subH: CGFloat = 192
+    let subH: CGFloat = 209
     let subFirstRowInset: CGFloat = 21
     let subX = menuX - subW - 4
     let subY = settingsRowY + subFirstRowInset - subH
@@ -598,21 +600,23 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     ctx.restoreGState()
 
     var subRowY = settingsRowY
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Refresh", preview: "1s", chevron: true)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Display", preview: "Standard", chevron: true, previewOverrideColor: settingsPreviewText)
     subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Unit", preview: "KB/s", chevron: true)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Arrows", arrowPreview: true, chevron: true, previewOverrideColor: settingsPreviewText)
     subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Display", preview: "Standard", chevron: true)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Unit", preview: "KB/s", chevron: true, previewOverrideColor: settingsPreviewText)
     subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Arrows", arrowPreview: true, chevron: true)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Refresh", preview: "1s", chevron: true, previewOverrideColor: settingsPreviewText)
     subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Interface", preview: "Auto", chevron: true)
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Interface", preview: "Auto", chevron: true, previewOverrideColor: settingsPreviewText)
 
     subRowY -= 18
     ctx.setFillColor(sepColor)
     ctx.fill(CGRect(x: subX + 14, y: subRowY, width: subW - 28, height: 0.75))
 
     subRowY -= 19
+    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Colored Icons")
+    subRowY -= 26
     drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Open at Login", checked: true)
 
     ctx.restoreGState() // End outer clip

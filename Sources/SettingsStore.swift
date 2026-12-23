@@ -39,20 +39,22 @@ enum ArrowStyle: String, CaseIterable {
 enum DisplayStyle: String, CaseIterable {
     case standard = "standard"
     case compact = "compact"
+    case wave = "wave"
 
     var title: String {
         switch self {
         case .standard: return L("display.standard")
         case .compact: return L("display.compact")
+        case .wave: return L("display.wave")
         }
     }
 
-    func exampleUnit(for unitMode: SpeedUnitMode) -> String {
+    func exampleUnit(for unitMode: SpeedUnitMode) -> String? {
         switch (self, unitMode) {
         case (.standard, .bytes): return "KB/s"
         case (.standard, .bits): return "Kbps"
-        case (.compact, .bytes): return "KB"
-        case (.compact, .bits): return "Kb"
+        case (.compact, .bytes), (.compact, .bits): return "K"
+        case (.wave, _): return nil
         }
     }
 }
@@ -65,6 +67,7 @@ final class SettingsStore {
         static let unitMode = "wave.settings.unitMode"
         static let displayStyle = "wave.settings.displayStyle"
         static let arrowStyle = "wave.settings.arrowStyle"
+        static let coloredIcons = "wave.settings.coloredIcons"
         static let selectedInterface = "wave.settings.selectedInterface"
     }
 
@@ -89,6 +92,10 @@ final class SettingsStore {
 
     var arrowStyle: ArrowStyle {
         didSet { defaults.set(arrowStyle.rawValue, forKey: Keys.arrowStyle) }
+    }
+
+    var coloredIcons: Bool {
+        didSet { defaults.set(coloredIcons, forKey: Keys.coloredIcons) }
     }
 
     /// Empty string means "Auto (all physical interfaces)".
@@ -127,6 +134,7 @@ final class SettingsStore {
             self.arrowStyle = .arrow
         }
 
+        self.coloredIcons = defaults.bool(forKey: Keys.coloredIcons)
         self.selectedInterfaceBSDName = defaults.string(forKey: Keys.selectedInterface) ?? ""
     }
 

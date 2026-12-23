@@ -44,6 +44,7 @@ final class NetworkMonitor {
     private var lastSampleInstant: ContinuousClock.Instant?
     private var cachedPhysicalInterfaces: [PhysicalInterfaceInfo] = []
     private var physicalIndexToName: [UInt32: String] = [:]
+    private var physicalNameToIndex: [String: UInt32] = [:]
     private var connectedBSDNames: Set<String> = []
     private var interfaceIPv4: [String: String] = [:]
     private var lastActivePhysicalBSDName: String?
@@ -190,23 +191,51 @@ final class NetworkMonitor {
                 let cleanedName = cleanDisplayName(rawLocalized, bsdName: bsdName)
                 result.append(PhysicalInterfaceInfo(bsdName: bsdName, displayName: cleanedName, isWiFi: isWiFi))
             }
+        } else if !cachedPhysicalInterfaces.isEmpty {
+            // Preserve prior hardware list across transient SCNetworkInterfaceCopyAll failures.
+            result = cachedPhysicalInterfaces
         }
 
         if result.isEmpty {
-            result = [PhysicalInterfaceInfo(bsdName: "en0", displayName: "Wi-Fi", isWiFi: true)]
+            if if_nametoindex("en0") != 0 {
+                // Neutral fallback when enumeration yields nothing but en0 exists in the kernel.
+                result = [PhysicalInterfaceInfo(bsdName: "en0", displayName: L("header.network"), isWiFi: false)]
+            }
         }
 
         cachedPhysicalInterfaces = result
 
         var indexMap: [UInt32: String] = [:]
+        var nameToIndex: [String: UInt32] = [:]
         indexMap.reserveCapacity(result.count)
+        nameToIndex.reserveCapacity(result.count)
         for info in result {
             let idx = if_nametoindex(info.bsdName)
             if idx != 0 {
                 indexMap[idx] = info.bsdName
+                nameToIndex[info.bsdName] = idx
             }
         }
+
+        // Discard stale per-interface counter baselines whenever a BSD name disappears or changes kernel index
+        // (e.g., USB/Thunderbolt Ethernet hot-swap reusing en5), preserving unaffected interfaces in Auto mode.
+        for (oldName, oldIndex) in physicalNameToIndex {
+            if nameToIndex[oldName] != oldIndex {
+                previousCounters.removeValue(forKey: oldName)
+                if lastActivePhysicalBSDName == oldName {
+                    lastActivePhysicalBSDName = nil
+                }
+            }
+        }
+        for existingName in Array(previousCounters.keys) where nameToIndex[existingName] == nil {
+            previousCounters.removeValue(forKey: existingName)
+            if lastActivePhysicalBSDName == existingName {
+                lastActivePhysicalBSDName = nil
+            }
+        }
+
         physicalIndexToName = indexMap
+        physicalNameToIndex = nameToIndex
 
         refreshConnectionState()
     }

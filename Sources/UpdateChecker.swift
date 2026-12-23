@@ -35,6 +35,10 @@ final class UpdateChecker {
     private static let skippedVersionKey = "wave.update.skippedVersion"
     private static let lastAutoPromptedVersionKey = "wave.update.lastAutoPromptedVersion"
     static let automaticCheckInterval: TimeInterval = 24 * 60 * 60
+    static let failureRetryInterval: TimeInterval = 60 * 60
+
+    /// Invoked on the main thread whenever the next automatic check timer should be rescheduled.
+    var onScheduleNextCheck: ((TimeInterval) -> Void)?
 
     private struct GitHubReleasePayload: Decodable {
         let tag_name: String
@@ -95,15 +99,31 @@ final class UpdateChecker {
         return config
     }
 
+    /// Computes remaining seconds until the next automatic update check is due, handling clock rollbacks safely.
+    func remainingIntervalUntilNextCheck(now: TimeInterval = Date().timeIntervalSince1970) -> TimeInterval {
+        let lastCheck = defaults.double(forKey: Self.lastSilentCheckKey)
+        guard lastCheck > 0 else { return 0 }
+        if lastCheck > now {
+            // System clock rolled back; reset anchor and schedule a fresh interval rather than waiting indefinitely.
+            defaults.set(now, forKey: Self.lastSilentCheckKey)
+            return Self.automaticCheckInterval
+        }
+        let elapsed = now - lastCheck
+        return max(0, Self.automaticCheckInterval - elapsed)
+    }
+
     /// Performs a silent background check (on app launch when `force == true`, or once every 24 hours).
     /// Never surfaces errors; invokes `onUpdateFound` on the main thread only when a newer release exists.
     func checkAutomatically(force: Bool = false, onUpdateFound: @escaping (ReleaseInfo) -> Void) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if !force {
-                let now = Date().timeIntervalSince1970
-                let lastCheck = self.defaults.double(forKey: Self.lastSilentCheckKey)
-                guard now - lastCheck >= Self.automaticCheckInterval else { return }
+                let remaining = self.remainingIntervalUntilNextCheck()
+                if remaining > 0 {
+                    // Triggered early (e.g., timer drift or wake before due); reschedule for exact remaining time.
+                    self.onScheduleNextCheck?(remaining)
+                    return
+                }
             }
             guard !self.isChecking else { return }
 
@@ -237,16 +257,20 @@ final class UpdateChecker {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isChecking = false
+            let nextDelay: TimeInterval
             switch result {
             case .updateAvailable(let release):
                 self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = release
+                nextDelay = Self.automaticCheckInterval
             case .upToDate:
                 self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = nil
+                nextDelay = Self.automaticCheckInterval
             case .failed:
-                break
+                nextDelay = Self.failureRetryInterval
             }
+            self.onScheduleNextCheck?(nextDelay)
             let completions = self.pendingCompletions
             self.pendingCompletions.removeAll()
             for handler in completions {

@@ -31,7 +31,7 @@ enum SpeedFormatter {
 
     /// Formats bytes per second into compact menu bar strings using pure Swift integer math.
     /// Standard mode preserves the exact original format (`KB/s`, `Kbps`, 1023.5 byte rollover).
-    /// Compact mode omits `/s` (`KB`, `MB`, `Kb`, `Mb`) and rolls over at 999.5 for crisp 3-digit visual rhythm.
+    /// Compact mode uses single-letter units (`K`, `M`, `G`) and rolls over at 999.5 for crisp 3-digit visual rhythm.
     static func formatRate(
         _ bytesPerSec: Double,
         mode: SpeedUnitMode = .bytes,
@@ -42,8 +42,7 @@ enum SpeedFormatter {
             switch (mode, compact) {
             case (.bytes, false): return "0 KB/s"
             case (.bits, false): return "0 Kbps"
-            case (.bytes, true): return "0 KB"
-            case (.bits, true): return "0 Kb"
+            case (_, true): return "0 K"
             }
         }
 
@@ -53,9 +52,9 @@ enum SpeedFormatter {
             let mb = kb * 1024.0
             let gb = mb * 1024.0
             let rollover = compact ? 999.5 : 1023.5
-            let kUnit = compact ? "KB" : "KB/s"
-            let mUnit = compact ? "MB" : "MB/s"
-            let gUnit = compact ? "GB" : "GB/s"
+            let kUnit = compact ? "K" : "KB/s"
+            let mUnit = compact ? "M" : "MB/s"
+            let gUnit = compact ? "G" : "GB/s"
 
             if bytesPerSec < rollover * kb {
                 return "\(formatCompact(bytesPerSec / kb, allowTwoDecimals: false)) \(kUnit)"
@@ -70,9 +69,9 @@ enum SpeedFormatter {
             let kb = 1000.0
             let mb = kb * 1000.0
             let gb = mb * 1000.0
-            let kUnit = compact ? "Kb" : "Kbps"
-            let mUnit = compact ? "Mb" : "Mbps"
-            let gUnit = compact ? "Gb" : "Gbps"
+            let kUnit = compact ? "K" : "Kbps"
+            let mUnit = compact ? "M" : "Mbps"
+            let gUnit = compact ? "G" : "Gbps"
 
             if bitsPerSec < 999.5 * kb {
                 return "\(formatCompact(bitsPerSec / kb, allowTwoDecimals: false)) \(kUnit)"

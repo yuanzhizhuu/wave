@@ -22,6 +22,7 @@
 "settings.display_style" = "Display";
 "display.standard" = "Standard";
 "display.compact" = "Compact";
+"display.wave" = "Wave";
 
 "header.now" = "Now";
 "header.no_data" = "No data";
@@ -35,6 +36,7 @@
 "header.network" = "Network";
 
 "settings.arrow_style" = "Arrows";
+"settings.colored_icons" = "Colored Icons";
 "arrow.classic" = "Arrow";
 "arrow.triangle" = "Triangle";
 

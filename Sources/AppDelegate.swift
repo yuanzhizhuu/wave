@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let downloadText: String
         let arrowStyle: ArrowStyle
         let displayStyle: DisplayStyle
+        let coloredIcons: Bool
         let isOffline: Bool
     }
 
@@ -14,10 +15,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var unitMode: SpeedUnitMode
         var displayStyle: DisplayStyle
         var arrowStyle: ArrowStyle
+        var coloredIcons: Bool
         var selectedInterfaceBSDName: String
         var isSystemAsleep: Bool
         var isDisplayAsleep: Bool
         var isMenuOpen: Bool
+        var menuOpenGeneration: UInt64
 
         var isPausedForSleep: Bool {
             isSystemAsleep || isDisplayAsleep
@@ -39,13 +42,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scopeSubmenu: NSMenu!
     private var launchAtLoginItem: NSMenuItem!
     private var checkUpdatesItem: NSMenuItem!
+    private var coloredIconsItem: NSMenuItem!
     private var intervalMenuItems: [NSMenuItem] = []
     private var unitMenuItems: [NSMenuItem] = []
     private var displayStyleMenuItems: [NSMenuItem] = []
     private var arrowMenuItems: [NSMenuItem] = []
+    private enum MenuAccessoryEmphasis {
+        case subtle
+        case secondary
+    }
     private enum MenuItemAccessory {
-        case text(String)
-        case arrowPreview(ArrowStyle, isSubmenu: Bool)
+        case text(String, emphasis: MenuAccessoryEmphasis)
+        case arrowPreview(ArrowStyle, colored: Bool)
+        case wavePreview(colored: Bool)
     }
     private enum MenuItemHighlightState {
         case normal
@@ -69,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastRenderedSnapshot: RenderSnapshot?
     private var lastUploadRate: Double = 0
     private var lastDownloadRate: Double = 0
+    private var consecutiveSampleFailures: Int = 0
+    private var isMainMenuOpenOnMain: Bool = false
+    private var menuOpenGenerationOnMain: UInt64 = 0
     private var lastNetworkInfo = ActiveNetworkInfo(
         isOffline: false,
         isWiFi: true,
@@ -86,10 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             unitMode: settings.unitMode,
             displayStyle: settings.displayStyle,
             arrowStyle: settings.arrowStyle,
+            coloredIcons: settings.coloredIcons,
             selectedInterfaceBSDName: settings.selectedInterfaceBSDName,
             isSystemAsleep: false,
             isDisplayAsleep: false,
-            isMenuOpen: false
+            isMenuOpen: false,
+            menuOpenGeneration: 0
         )
 
         setupStatusItem()
@@ -99,11 +113,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let initialNetworkInfo = monitor.activeNetworkInfo(onlyInterfaceBSDName: settings.selectedInterfaceBSDName)
         lastNetworkInfo = initialNetworkInfo
 
+        let initialZeroText = (settings.displayStyle == .wave)
+            ? ""
+            : SpeedFormatter.formatRate(0, mode: settings.unitMode, displayStyle: settings.displayStyle)
         let initialSnapshot = RenderSnapshot(
-            uploadText: SpeedFormatter.formatRate(0, mode: settings.unitMode, displayStyle: settings.displayStyle),
-            downloadText: SpeedFormatter.formatRate(0, mode: settings.unitMode, displayStyle: settings.displayStyle),
+            uploadText: initialZeroText,
+            downloadText: initialZeroText,
             arrowStyle: settings.arrowStyle,
             displayStyle: settings.displayStyle,
+            coloredIcons: settings.coloredIcons,
             isOffline: initialNetworkInfo.isOffline
         )
         applyRenderSnapshotOnMain(initialSnapshot)
@@ -135,11 +153,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.rescheduleTimerOnMonitorQueue(fastFirstTick: true)
         }
 
-        // Check once shortly after launch, then once every 24 hours while running.
+        // Reschedule the next automatic check whenever a check completes or runs early.
+        updateChecker.onScheduleNextCheck = { [weak self] delay in
+            self?.scheduleNextAutomaticUpdateCheck(after: delay)
+        }
+        // Check once shortly after launch; completion automatically schedules the next 24h check (or 1h retry on failure).
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
             self?.triggerAutomaticUpdateCheck(force: true)
         }
-        startDailyUpdateTimer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -176,24 +197,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(headerItem)
         menu.addItem(NSMenuItem.separator())
 
-        // Settings submenu (tucks all infrequent preferences neatly out of the primary view)
+        // Settings submenu: expandable submenu rows grouped above a single divider, toggles below.
         settingsRootItem = NSMenuItem(title: L("menu.settings"), action: nil, keyEquivalent: "")
         settingsSubmenu = NSMenu()
         settingsSubmenu.autoenablesItems = false
 
-        // Refresh Interval submenu
-        intervalRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        let intervalSubmenu = NSMenu()
-        intervalMenuItems = []
-        for (index, option) in SettingsStore.supportedIntervals.enumerated() {
-            let item = NSMenuItem(title: L(option.titleKey), action: #selector(selectRefreshInterval(_:)), keyEquivalent: "")
+        // Display Style submenu (Standard / Compact / Wave)
+        displayStyleRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        displayStyleSubmenu = NSMenu()
+        displayStyleMenuItems = []
+        for (index, _) in DisplayStyle.allCases.enumerated() {
+            let item = NSMenuItem(title: "", action: #selector(selectDisplayStyle(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
-            intervalSubmenu.addItem(item)
-            intervalMenuItems.append(item)
+            displayStyleSubmenu.addItem(item)
+            displayStyleMenuItems.append(item)
         }
-        intervalRootItem.submenu = intervalSubmenu
-        settingsSubmenu.addItem(intervalRootItem)
+        displayStyleRootItem.submenu = displayStyleSubmenu
+        settingsSubmenu.addItem(displayStyleRootItem)
+
+        // Arrow Style submenu (Arrow / Triangle; hidden in Wave mode while preserving saved choice)
+        arrowRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        arrowSubmenu = NSMenu()
+        arrowMenuItems = []
+        for (index, style) in ArrowStyle.allCases.enumerated() {
+            let item = NSMenuItem(title: "", action: #selector(selectArrowStyle(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            applyArrowPreviewMenuTitle(to: item, label: style.title, style: style, colored: settings.coloredIcons)
+            arrowSubmenu.addItem(item)
+            arrowMenuItems.append(item)
+        }
+        arrowRootItem.submenu = arrowSubmenu
+        settingsSubmenu.addItem(arrowRootItem)
 
         // Speed Unit submenu
         unitRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -209,34 +245,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         unitRootItem.submenu = unitSubmenu
         settingsSubmenu.addItem(unitRootItem)
 
-        // Display Style submenu (Standard / Compact)
-        displayStyleRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        displayStyleSubmenu = NSMenu()
-        displayStyleMenuItems = []
-        for (index, _) in DisplayStyle.allCases.enumerated() {
-            let item = NSMenuItem(title: "", action: #selector(selectDisplayStyle(_:)), keyEquivalent: "")
+        // Refresh Interval submenu
+        intervalRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        let intervalSubmenu = NSMenu()
+        intervalMenuItems = []
+        for (index, option) in SettingsStore.supportedIntervals.enumerated() {
+            let item = NSMenuItem(title: L(option.titleKey), action: #selector(selectRefreshInterval(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
-            displayStyleSubmenu.addItem(item)
-            displayStyleMenuItems.append(item)
+            intervalSubmenu.addItem(item)
+            intervalMenuItems.append(item)
         }
-        displayStyleRootItem.submenu = displayStyleSubmenu
-        settingsSubmenu.addItem(displayStyleRootItem)
-
-        // Arrow Style submenu
-        arrowRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        arrowSubmenu = NSMenu()
-        arrowMenuItems = []
-        for (index, style) in ArrowStyle.allCases.enumerated() {
-            let item = NSMenuItem(title: "", action: #selector(selectArrowStyle(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = index
-            applyArrowPreviewMenuTitle(to: item, label: style.title, style: style, isSubmenu: true)
-            arrowSubmenu.addItem(item)
-            arrowMenuItems.append(item)
-        }
-        arrowRootItem.submenu = arrowSubmenu
-        settingsSubmenu.addItem(arrowRootItem)
+        intervalRootItem.submenu = intervalSubmenu
+        settingsSubmenu.addItem(intervalRootItem)
 
         // Network Interface Scope submenu (dynamically populated on open)
         scopeRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -246,12 +267,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         settingsSubmenu.addItem(NSMenuItem.separator())
 
-        // Launch at Login toggle (pre-reserves exact checkmark gutter so toggling ON/OFF never shifts layout)
-        launchAtLoginItem = NSMenuItem(title: L("settings.launch_at_login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-        launchAtLoginItem.target = self
-        let stateSize = launchAtLoginItem.onStateImage?.size ?? NSSize(width: 18, height: 17)
+        // Pre-reserve exact checkmark gutter on toggle items so flipping ON/OFF never shifts labels horizontally.
+        coloredIconsItem = NSMenuItem(title: L("settings.colored_icons"), action: #selector(toggleColoredIcons), keyEquivalent: "")
+        coloredIconsItem.target = self
+        let stateSize = coloredIconsItem.onStateImage?.size ?? NSSize(width: 18, height: 17)
         let emptyStateSpacer = NSImage(size: stateSize)
         emptyStateSpacer.isTemplate = false
+        coloredIconsItem.offStateImage = emptyStateSpacer
+        settingsSubmenu.addItem(coloredIconsItem)
+
+        // Launch at Login toggle
+        launchAtLoginItem = NSMenuItem(title: L("settings.launch_at_login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLoginItem.target = self
         launchAtLoginItem.offStateImage = emptyStateSpacer
         settingsSubmenu.addItem(launchAtLoginItem)
 
@@ -288,11 +315,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ]
         )
         switch accessory {
-        case .text(let value):
+        case .text(let value, let emphasis):
             let valueColor: NSColor
             switch highlightState {
             case .normal:
-                valueColor = NSColor.tertiaryLabelColor
+                valueColor = (emphasis == .secondary) ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
             case .active:
                 valueColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.78)
             case .inactiveParent:
@@ -307,15 +334,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     ]
                 )
             )
-        case .arrowPreview(let style, let isSubmenu):
+        case .arrowPreview(let style, let colored):
             let previewColor: NSColor
             switch highlightState {
-            case .normal:
-                previewColor = isSubmenu ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+            case .normal, .inactiveParent:
+                previewColor = NSColor.secondaryLabelColor
             case .active:
                 previewColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.84)
-            case .inactiveParent:
-                previewColor = NSColor.secondaryLabelColor
             }
             result.append(
                 NSAttributedString(
@@ -323,7 +348,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     attributes: [.font: NSFont.menuFont(ofSize: 12)]
                 )
             )
-            let attachment = StatusBarRenderer.menuInlinePreviewAttachment(for: style, color: previewColor)
+            let useColor = colored && (highlightState != .active)
+            let attachment = StatusBarRenderer.menuInlinePreviewAttachment(
+                for: style,
+                color: previewColor,
+                colored: useColor
+            )
+            result.append(NSAttributedString(attachment: attachment))
+        case .wavePreview(let colored):
+            let previewColor: NSColor
+            switch highlightState {
+            case .normal, .inactiveParent:
+                previewColor = NSColor.secondaryLabelColor
+            case .active:
+                previewColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.84)
+            }
+            result.append(
+                NSAttributedString(
+                    string: "  ",
+                    attributes: [.font: NSFont.menuFont(ofSize: 12)]
+                )
+            )
+            let useColor = colored && (highlightState != .active)
+            let attachment = StatusBarRenderer.menuWavePreviewAttachment(
+                color: previewColor,
+                colored: useColor
+            )
             result.append(NSAttributedString(attachment: attachment))
         }
         return result
@@ -352,8 +402,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func applyMenuTitle(to item: NSMenuItem, label: String, value: String) {
-        let accessory = MenuItemAccessory.text(value)
+    private func applyMenuTitle(
+        to item: NSMenuItem,
+        label: String,
+        value: String,
+        emphasis: MenuAccessoryEmphasis = .subtle
+    ) {
+        let accessory = MenuItemAccessory.text(value, emphasis: emphasis)
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
@@ -362,9 +417,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         to item: NSMenuItem,
         label: String,
         style: ArrowStyle,
-        isSubmenu: Bool
+        colored: Bool
     ) {
-        let accessory = MenuItemAccessory.arrowPreview(style, isSubmenu: isSubmenu)
+        let accessory = MenuItemAccessory.arrowPreview(style, colored: colored)
+        menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
+        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
+    }
+
+    private func applyWavePreviewMenuTitle(
+        to item: NSMenuItem,
+        label: String,
+        colored: Bool
+    ) {
+        let accessory = MenuItemAccessory.wavePreview(colored: colored)
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
@@ -373,7 +438,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyMenuTitle(
             to: intervalRootItem,
             label: L("settings.refresh_interval"),
-            value: settings.currentIntervalTitle
+            value: settings.currentIntervalTitle,
+            emphasis: .secondary
         )
         for (index, item) in intervalMenuItems.enumerated() {
             let val = SettingsStore.supportedIntervals[index].value
@@ -383,7 +449,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyMenuTitle(
             to: unitRootItem,
             label: L("settings.speed_unit"),
-            value: settings.displayStyle.exampleUnit(for: settings.unitMode)
+            value: settings.unitMode.shortLabel,
+            emphasis: .secondary
         )
         for (index, item) in unitMenuItems.enumerated() {
             item.state = (SpeedUnitMode.allCases[index] == settings.unitMode) ? .on : .off
@@ -392,29 +459,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyMenuTitle(
             to: displayStyleRootItem,
             label: L("settings.display_style"),
-            value: settings.displayStyle.title
+            value: settings.displayStyle.title,
+            emphasis: .secondary
         )
         for (index, item) in displayStyleMenuItems.enumerated() {
             let style = DisplayStyle.allCases[index]
             item.state = (style == settings.displayStyle) ? .on : .off
-            applyMenuTitle(
-                to: item,
-                label: style.title,
-                value: style.exampleUnit(for: settings.unitMode)
-            )
+            if let unitExample = style.exampleUnit(for: settings.unitMode) {
+                applyMenuTitle(
+                    to: item,
+                    label: style.title,
+                    value: unitExample
+                )
+            } else {
+                applyWavePreviewMenuTitle(
+                    to: item,
+                    label: style.title,
+                    colored: settings.coloredIcons
+                )
+            }
         }
 
+        arrowRootItem.isHidden = (settings.displayStyle == .wave)
         applyArrowPreviewMenuTitle(
             to: arrowRootItem,
             label: L("settings.arrow_style"),
             style: settings.arrowStyle,
-            isSubmenu: false
+            colored: settings.coloredIcons
         )
         for (index, item) in arrowMenuItems.enumerated() {
             let style = ArrowStyle.allCases[index]
             item.state = (style == settings.arrowStyle) ? .on : .off
-            applyArrowPreviewMenuTitle(to: item, label: style.title, style: style, isSubmenu: true)
+            applyArrowPreviewMenuTitle(
+                to: item,
+                label: style.title,
+                style: style,
+                colored: settings.coloredIcons
+            )
         }
+        coloredIconsItem.state = settings.coloredIcons ? .on : .off
 
         let scopeShortValue = settings.selectedInterfaceBSDName.isEmpty
             ? L("settings.interface_auto_short")
@@ -422,7 +505,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyMenuTitle(
             to: scopeRootItem,
             label: L("settings.monitor_scope"),
-            value: scopeShortValue
+            value: scopeShortValue,
+            emphasis: .secondary
         )
 
         launchAtLoginItem.state = settings.isLaunchAtLoginEnabled ? .on : .off
@@ -627,8 +711,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func pushMenuHeaderSnapshotIfOpenOnMonitorQueue() {
         guard monitorConfig.isMenuOpen else { return }
         let headerSnapshot = makeMenuHeaderSnapshotOnMonitorQueue()
+        let generation = monitorConfig.menuOpenGeneration
         DispatchQueue.main.async { [weak self] in
-            self?.menuHeaderView.update(snapshot: headerSnapshot)
+            guard let self, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation else { return }
+            self.menuHeaderView.update(snapshot: headerSnapshot)
         }
     }
 
@@ -643,18 +729,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastDownloadRate = 0
         }
 
+        var statusSnapshotToRender: RenderSnapshot?
         if info.isOffline != wasOffline {
-            rerenderLastRatesOnMonitorQueue()
-        }
-        if monitorConfig.isMenuOpen {
-            let headerSnapshot = makeMenuHeaderSnapshotOnMonitorQueue()
-            let allInterfaces = monitor.currentInterfaceStatuses()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.menuHeaderView.update(snapshot: headerSnapshot)
-                self.rebuildScopeSubmenuOnMain(allInterfaces: allInterfaces)
+            let candidate = makeRenderSnapshotOnMonitorQueue(
+                uploadRate: lastUploadRate,
+                downloadRate: lastDownloadRate,
+                isOffline: info.isOffline
+            )
+            if candidate != lastRenderedSnapshot {
+                lastRenderedSnapshot = candidate
+                statusSnapshotToRender = candidate
             }
         }
+
+        let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
+        let allInterfaces = monitorConfig.isMenuOpen ? monitor.currentInterfaceStatuses() : nil
+        let generation = monitorConfig.menuOpenGeneration
+
+        guard statusSnapshotToRender != nil || headerSnapshot != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let statusSnapshotToRender {
+                self.applyRenderSnapshotOnMain(statusSnapshotToRender)
+            }
+            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
+                self.menuHeaderView.update(snapshot: headerSnapshot)
+                if let allInterfaces {
+                    self.rebuildScopeSubmenuOnMain(allInterfaces: allInterfaces)
+                }
+            }
+        }
+    }
+
+    private func makeRenderSnapshotOnMonitorQueue(
+        uploadRate: Double,
+        downloadRate: Double,
+        isOffline: Bool
+    ) -> RenderSnapshot {
+        let uploadStr: String
+        let downloadStr: String
+        if monitorConfig.displayStyle == .wave {
+            uploadStr = ""
+            downloadStr = ""
+        } else {
+            uploadStr = SpeedFormatter.formatRate(
+                uploadRate,
+                mode: monitorConfig.unitMode,
+                displayStyle: monitorConfig.displayStyle
+            )
+            downloadStr = SpeedFormatter.formatRate(
+                downloadRate,
+                mode: monitorConfig.unitMode,
+                displayStyle: monitorConfig.displayStyle
+            )
+        }
+
+        return RenderSnapshot(
+            uploadText: uploadStr,
+            downloadText: downloadStr,
+            arrowStyle: monitorConfig.arrowStyle,
+            displayStyle: monitorConfig.displayStyle,
+            coloredIcons: monitorConfig.coloredIcons,
+            isOffline: isOffline
+        )
     }
 
     private func tickOnMonitorQueue() {
@@ -664,8 +801,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             expectedInterval: monitorConfig.refreshInterval,
             onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName
         ) else {
+            consecutiveSampleFailures += 1
+            if consecutiveSampleFailures == 3 {
+                monitor.resetBaseline()
+                resetDisplayedRatesOnMonitorQueue()
+            }
             return
         }
+        consecutiveSampleFailures = 0
 
         lastNetworkInfo = sample.networkInfo
 
@@ -683,26 +826,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastDownloadRate = downloadRate
         speedHistory.append(upload: uploadRate, download: downloadRate)
 
-        let uploadStr = SpeedFormatter.formatRate(
-            uploadRate,
-            mode: monitorConfig.unitMode,
-            displayStyle: monitorConfig.displayStyle
-        )
-        let downloadStr = SpeedFormatter.formatRate(
-            downloadRate,
-            mode: monitorConfig.unitMode,
-            displayStyle: monitorConfig.displayStyle
-        )
-
-        let nextSnapshot = RenderSnapshot(
-            uploadText: uploadStr,
-            downloadText: downloadStr,
-            arrowStyle: monitorConfig.arrowStyle,
-            displayStyle: monitorConfig.displayStyle,
+        let nextSnapshot = makeRenderSnapshotOnMonitorQueue(
+            uploadRate: uploadRate,
+            downloadRate: downloadRate,
             isOffline: sample.networkInfo.isOffline
         )
 
         let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
+        let generation = monitorConfig.menuOpenGeneration
         let statusChanged = (nextSnapshot != lastRenderedSnapshot)
         if statusChanged {
             lastRenderedSnapshot = nextSnapshot
@@ -718,36 +849,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if statusChanged {
                 self.applyRenderSnapshotOnMain(nextSnapshot)
             }
-            if let headerSnapshot {
+            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
                 self.menuHeaderView.update(snapshot: headerSnapshot)
             }
         }
     }
 
     private func rerenderLastRatesOnMonitorQueue() {
-        let uploadStr = SpeedFormatter.formatRate(
-            lastUploadRate,
-            mode: monitorConfig.unitMode,
-            displayStyle: monitorConfig.displayStyle
-        )
-        let downloadStr = SpeedFormatter.formatRate(
-            lastDownloadRate,
-            mode: monitorConfig.unitMode,
-            displayStyle: monitorConfig.displayStyle
-        )
-        let snapshot = RenderSnapshot(
-            uploadText: uploadStr,
-            downloadText: downloadStr,
-            arrowStyle: monitorConfig.arrowStyle,
-            displayStyle: monitorConfig.displayStyle,
+        let snapshot = makeRenderSnapshotOnMonitorQueue(
+            uploadRate: lastUploadRate,
+            downloadRate: lastDownloadRate,
             isOffline: lastNetworkInfo.isOffline
         )
-        lastRenderedSnapshot = snapshot
+        let statusChanged = (snapshot != lastRenderedSnapshot)
+        if statusChanged {
+            lastRenderedSnapshot = snapshot
+        }
         let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
+        let generation = monitorConfig.menuOpenGeneration
+        guard statusChanged || headerSnapshot != nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.applyRenderSnapshotOnMain(snapshot)
-            if let headerSnapshot {
+            if statusChanged {
+                self.applyRenderSnapshotOnMain(snapshot)
+            }
+            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
                 self.menuHeaderView.update(snapshot: headerSnapshot)
             }
         }
@@ -757,16 +883,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastUploadRate = 0
         lastDownloadRate = 0
         lastNetworkInfo = monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
-        let zeroText = SpeedFormatter.formatRate(
-            0,
-            mode: monitorConfig.unitMode,
-            displayStyle: monitorConfig.displayStyle
-        )
-        let snapshot = RenderSnapshot(
-            uploadText: zeroText,
-            downloadText: zeroText,
-            arrowStyle: monitorConfig.arrowStyle,
-            displayStyle: monitorConfig.displayStyle,
+        let snapshot = makeRenderSnapshotOnMonitorQueue(
+            uploadRate: 0,
+            downloadRate: 0,
             isOffline: lastNetworkInfo.isOffline
         )
         let statusChanged = (snapshot != lastRenderedSnapshot)
@@ -774,13 +893,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastRenderedSnapshot = snapshot
         }
         let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
+        let generation = monitorConfig.menuOpenGeneration
         guard statusChanged || headerSnapshot != nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if statusChanged {
                 self.applyRenderSnapshotOnMain(snapshot)
             }
-            if let headerSnapshot {
+            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
                 self.menuHeaderView.update(snapshot: headerSnapshot)
             }
         }
@@ -798,6 +918,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadText: snapshot.downloadText,
             arrowStyle: snapshot.arrowStyle,
             displayStyle: snapshot.displayStyle,
+            coloredIcons: snapshot.coloredIcons,
             isOffline: snapshot.isOffline
         )
     }
@@ -839,7 +960,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menu === self.arrowSubmenu {
             for (index, item) in arrowMenuItems.enumerated() {
                 let style = ArrowStyle.allCases[index]
-                applyArrowPreviewMenuTitle(to: item, label: style.title, style: style, isSubmenu: true)
+                applyArrowPreviewMenuTitle(
+                    to: item,
+                    label: style.title,
+                    style: style,
+                    colored: settings.coloredIcons
+                )
             }
             return
         }
@@ -847,11 +973,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menu === self.displayStyleSubmenu {
             for (index, item) in displayStyleMenuItems.enumerated() {
                 let style = DisplayStyle.allCases[index]
-                applyMenuTitle(
-                    to: item,
-                    label: style.title,
-                    value: style.exampleUnit(for: settings.unitMode)
-                )
+                if let unitExample = style.exampleUnit(for: settings.unitMode) {
+                    applyMenuTitle(
+                        to: item,
+                        label: style.title,
+                        value: unitExample
+                    )
+                } else {
+                    applyWavePreviewMenuTitle(
+                        to: item,
+                        label: style.title,
+                        colored: settings.coloredIcons
+                    )
+                }
             }
             return
         }
@@ -864,9 +998,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menu === self.menu else { return }
         refreshStaticMenuLabelsOnMain()
 
+        isMainMenuOpenOnMain = true
+        menuOpenGenerationOnMain &+= 1
+        let openGeneration = menuOpenGenerationOnMain
+
         // Apply latest in-memory history synchronously before AppKit draws frame 1 (zero stale-frame flash).
         let immediateSnapshot: MenuHeaderSnapshot = monitorQueue.sync {
             monitorConfig.isMenuOpen = true
+            monitorConfig.menuOpenGeneration = openGeneration
             return makeMenuHeaderSnapshotOnMonitorQueue()
         }
         menuHeaderView.update(snapshot: immediateSnapshot)
@@ -880,10 +1019,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             self.lastNetworkInfo = updatedInfo
             let allInterfaces = self.monitor.currentInterfaceStatuses()
-            let updatedHeaderSnapshot = (updatedInfo != previousInfo && self.monitorConfig.isMenuOpen)
+            let updatedHeaderSnapshot = (updatedInfo != previousInfo && self.monitorConfig.isMenuOpen && self.monitorConfig.menuOpenGeneration == openGeneration)
                 ? self.makeMenuHeaderSnapshotOnMonitorQueue()
                 : nil
             DispatchQueue.main.async {
+                guard self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == openGeneration else { return }
                 if let updatedHeaderSnapshot {
                     self.menuHeaderView.update(snapshot: updatedHeaderSnapshot)
                 }
@@ -915,9 +1055,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clearHighlight(for: menu)
 
         if menu === self.menu {
+            isMainMenuOpenOnMain = false
+            let closedGeneration = menuOpenGenerationOnMain
             menuHeaderView.resetTransientState()
             monitorQueue.async { [weak self] in
-                self?.monitorConfig.isMenuOpen = false
+                guard let self else { return }
+                if self.monitorConfig.menuOpenGeneration == closedGeneration {
+                    self.monitorConfig.isMenuOpen = false
+                }
             }
         }
     }
@@ -933,6 +1078,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.refreshInterval = newInterval
+            self.consecutiveSampleFailures = 0
             self.speedHistory.clear()
             self.monitor.resetBaseline()
             _ = self.monitor.sample(
@@ -947,6 +1093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectSpeedUnit(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < SpeedUnitMode.allCases.count else { return }
         let newMode = SpeedUnitMode.allCases[sender.tag]
+        guard newMode != settings.unitMode else { return }
         settings.unitMode = newMode
         refreshStaticMenuLabelsOnMain()
 
@@ -960,6 +1107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectDisplayStyle(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < DisplayStyle.allCases.count else { return }
         let newStyle = DisplayStyle.allCases[sender.tag]
+        guard newStyle != settings.displayStyle else { return }
         settings.displayStyle = newStyle
         refreshStaticMenuLabelsOnMain()
 
@@ -973,6 +1121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectArrowStyle(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < ArrowStyle.allCases.count else { return }
         let newStyle = ArrowStyle.allCases[sender.tag]
+        guard newStyle != settings.arrowStyle else { return }
         settings.arrowStyle = newStyle
         refreshStaticMenuLabelsOnMain()
 
@@ -983,14 +1132,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func toggleColoredIcons() {
+        let next = !settings.coloredIcons
+        settings.coloredIcons = next
+        refreshStaticMenuLabelsOnMain()
+
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            self.monitorConfig.coloredIcons = next
+            self.rerenderLastRatesOnMonitorQueue()
+        }
+    }
+
     @objc private func selectInterfaceScope(_ sender: NSMenuItem) {
         guard let bsdName = sender.representedObject as? String else { return }
+        guard bsdName != settings.selectedInterfaceBSDName else { return }
         settings.selectedInterfaceBSDName = bsdName
         refreshStaticMenuLabelsOnMain()
 
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.selectedInterfaceBSDName = bsdName
+            self.consecutiveSampleFailures = 0
             self.speedHistory.clear()
             self.monitor.resetBaseline()
             _ = self.monitor.sample(
@@ -1031,16 +1194,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLoginItem.state = settings.isLaunchAtLoginEnabled ? .on : .off
     }
 
+    /// Returns whether every online display (including external displays in clamshell mode) is asleep,
+    /// or `nil` if CoreGraphics display status could not be queried reliably.
+    private static func areAllOnlineDisplaysAsleep() -> Bool? {
+        var displayCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &displayCount) == .success else {
+            return nil
+        }
+        guard displayCount > 0 else {
+            return true
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+        var actualCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(displayCount, &displays, &actualCount) == .success, actualCount > 0 else {
+            return nil
+        }
+        for i in 0..<Int(actualCount) {
+            if CGDisplayIsAsleep(displays[i]) == 0 {
+                return false
+            }
+        }
+        return true
+    }
+
     private func pauseForSleepOnMonitorQueue() {
+        consecutiveSampleFailures = 0
         rescheduleTimerOnMonitorQueue()
         resetDisplayedRatesOnMonitorQueue()
         DispatchQueue.main.async { [weak self] in
             self?.wakeUpdateWorkItem?.cancel()
             self?.wakeUpdateWorkItem = nil
+            self?.dailyUpdateTimer?.cancel()
+            self?.dailyUpdateTimer = nil
         }
     }
 
     private func resumeFromSleepOnMonitorQueue() {
+        consecutiveSampleFailures = 0
         speedHistory.clear()
         monitor.refreshPhysicalInterfaces()
         monitor.resetBaseline()
@@ -1051,7 +1241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resetDisplayedRatesOnMonitorQueue()
         rescheduleTimerOnMonitorQueue(fastFirstTick: true)
 
-        // Re-check after wake only if 24h have elapsed since the last successful check.
+        // Re-check after wake only if 24h have elapsed; otherwise UpdateChecker reschedules the exact remaining time.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.wakeUpdateWorkItem?.cancel()
@@ -1086,17 +1276,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func handleSystemWake() {
-        let isMainDisplayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
         monitorQueue.async { [weak self] in
             guard let self else { return }
             let wasPaused = self.monitorConfig.isPausedForSleep
             self.monitorConfig.isSystemAsleep = false
-            // Stay paused during Dark Wake (Power Nap / background push with display still off).
-            if !isMainDisplayAsleep {
-                self.monitorConfig.isDisplayAsleep = false
+            // Stay paused during Dark Wake (Power Nap) even if screensDidSleepNotification was missed before sleep,
+            // while still waking properly in clamshell mode with an awake external display.
+            if let allDisplaysAsleep {
+                self.monitorConfig.isDisplayAsleep = allDisplaysAsleep
             }
             if wasPaused && !self.monitorConfig.isPausedForSleep {
                 self.resumeFromSleepOnMonitorQueue()
+            } else if !wasPaused && self.monitorConfig.isPausedForSleep {
+                self.pauseForSleepOnMonitorQueue()
             }
         }
     }
@@ -1113,17 +1306,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func startDailyUpdateTimer() {
+    private func scheduleNextAutomaticUpdateCheck(after delay: TimeInterval) {
         dailyUpdateTimer?.cancel()
+        dailyUpdateTimer = nil
+
+        let clampedDelay = max(1.0, delay)
+        let leewaySeconds = min(600, max(1, Int(clampedDelay * 0.05)))
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        let interval = UpdateChecker.automaticCheckInterval
         timer.schedule(
-            deadline: .now() + interval,
-            repeating: interval,
-            leeway: .seconds(600)
+            deadline: .now() + clampedDelay,
+            leeway: .seconds(leewaySeconds)
         )
         timer.setEventHandler { [weak self] in
-            self?.triggerAutomaticUpdateCheck(force: false)
+            guard let self else { return }
+            self.dailyUpdateTimer?.cancel()
+            self.dailyUpdateTimer = nil
+            self.triggerAutomaticUpdateCheck(force: false)
         }
         timer.resume()
         dailyUpdateTimer = timer
