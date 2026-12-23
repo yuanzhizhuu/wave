@@ -197,21 +197,34 @@ func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
     ctx.restoreGState()
 }
 
+func sparklineNormalizedHeight(forBytesPerSec bytesPerSec: Double) -> CGFloat {
+    guard bytesPerSec.isFinite, bytesPerSec >= 1024.0 else { return 0 }
+    let anchorsK: [Double] = [1, 10, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400]
+    let anchorsH: [Double] = [1, 4, 10, 14, 24, 32, 42, 48, 54, 58, 60]
+    let x = bytesPerSec / 1024.0
+    if x <= anchorsK[0] { return CGFloat(anchorsH[0] / 64.0) }
+    for i in 1..<anchorsK.count where x <= anchorsK[i] {
+        let t = log(x / anchorsK[i - 1]) / log(anchorsK[i] / anchorsK[i - 1])
+        return CGFloat((anchorsH[i - 1] + t * (anchorsH[i] - anchorsH[i - 1])) / 64.0)
+    }
+    return CGFloat(min(1.0, max(0.0, (64.0 - 4.0 * pow(102400.0 / x, 0.65)) / 64.0)))
+}
+
 func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: CGContext) {
     let primaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
     let secondaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.56) : NSColor(calibratedWhite: 0.10, alpha: 0.52)
     let tertiaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.36) : NSColor(calibratedWhite: 0.10, alpha: 0.34)
     let downloadTint = isDark
-        ? NSColor(srgbRed: 59.0 / 255.0, green: 147.0 / 255.0, blue: 1.0, alpha: 1.0)
-        : NSColor(srgbRed: 0.0 / 255.0, green: 82.0 / 255.0, blue: 204.0 / 255.0, alpha: 1.0)
+        ? NSColor(srgbRed: 90.0 / 255.0, green: 162.0 / 255.0, blue: 1.0, alpha: 1.0)
+        : NSColor(srgbRed: 26.0 / 255.0, green: 108.0 / 255.0, blue: 224.0 / 255.0, alpha: 1.0)
     let uploadTint = isDark
         ? NSColor(srgbRed: 245.0 / 255.0, green: 158.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)
         : NSColor(srgbRed: 206.0 / 255.0, green: 106.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0)
 
     let textInset: CGFloat = 14.0
 
-    // 1. Top live speed strip (y = 67 .. 83 relative to origin)
-    let topMidY = origin.y + 73.0
+    // 1. Top live speed strip (y = 103 .. 119 relative to origin, centered at 111)
+    let topMidY = origin.y + 111.0
     var cursorX = origin.x + textInset + 3.5
 
     drawClassicVectorArrow(isUp: true, center: CGPoint(x: cursorX, y: topMidY), color: uploadTint.withAlphaComponent(0.85).cgColor, scale: 1.15, in: ctx)
@@ -225,43 +238,70 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     let dnStr = NSAttributedString(string: "48.6 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
     dnStr.draw(at: CGPoint(x: cursorX, y: topMidY - dnStr.size().height * 0.5))
 
-    // 2. Borderless dual-wave sparkline (y = 28 .. 62 relative to origin)
-    let waveRect = CGRect(x: origin.x + 8.0, y: origin.y + 28.0, width: width - 16.0, height: 34.0)
-    let plotBottom = waveRect.minY + 2.5
-    let plotHeight = waveRect.height - 5.0
-    let count = 48
-    let stepX = (waveRect.width - 4.0) / CGFloat(count - 1)
+    // 2. Borderless dual-wave sparkline (y = 26 .. 100 relative to origin, 246x74 canvas -> 236x64 plot)
+    let waveRect = CGRect(x: origin.x + 5.0, y: origin.y + 26.0, width: width - 10.0, height: 74.0)
+    let plotLeft = waveRect.minX + 5.0
+    let plotRight = waveRect.maxX - 5.0
+    let plotBottom = waveRect.minY + 5.5
+    let plotHeight: CGFloat = 64.0
+    let count = 60
+    let stepX = (plotRight - plotLeft) / CGFloat(count - 1)
 
+    let mb: Double = 1024.0 * 1024.0
     var dlCoords: [CGPoint] = []
     var ulCoords: [CGPoint] = []
+    var maxDlY = plotBottom
+    var maxUlY = plotBottom
     for i in 0..<count {
-        let t = CGFloat(i) / CGFloat(count - 1)
-        let dlNorm = max(0.0, min(1.0, 0.36 + 0.34 * sin(t * 7.2 - 0.5) + 0.16 * sin(t * 14.5 + 0.4) + 0.12 * t))
-        let ulNorm = max(0.0, min(1.0, 0.14 + 0.11 * cos(t * 5.6 + 0.7) + 0.06 * sin(t * 11.0)))
-        let x = waveRect.minX + 2.0 + CGFloat(i) * stepX
-        dlCoords.append(CGPoint(x: x, y: plotBottom + dlNorm * plotHeight))
-        ulCoords.append(CGPoint(x: x, y: plotBottom + ulNorm * plotHeight))
+        let t = Double(i) / Double(count - 1)
+        // Realistic download progression from everyday browsing (~0.3-4 MB/s) into a 48.6 MB/s download burst
+        let dlMB = (i == count - 1)
+            ? 48.6
+            : max(0.06, 0.35 + 2.8 * exp(-pow((t - 0.25) / 0.12, 2)) + 11.0 * exp(-pow((t - 0.58) / 0.14, 2)) + 47.0 * exp(-pow((t - 0.96) / 0.16, 2)) + 0.6 * sin(t * 16.0))
+        // Realistic concurrent upload (~60 KB/s - 1.24 MB/s)
+        let ulMB = (i == count - 1)
+            ? 1.24
+            : max(0.03, 0.09 + 0.42 * exp(-pow((t - 0.34) / 0.14, 2)) + 0.26 * exp(-pow((t - 0.70) / 0.12, 2)) + 1.15 * exp(-pow((t - 1.0) / 0.15, 2)))
+        let dlNorm = sparklineNormalizedHeight(forBytesPerSec: dlMB * mb)
+        let ulNorm = sparklineNormalizedHeight(forBytesPerSec: ulMB * mb)
+        let x = plotLeft + CGFloat(i) * stepX
+        let dlY = plotBottom + dlNorm * plotHeight
+        let ulY = plotBottom + ulNorm * plotHeight
+        if dlY > maxDlY { maxDlY = dlY }
+        if ulY > maxUlY { maxUlY = ulY }
+        dlCoords.append(CGPoint(x: x, y: dlY))
+        ulCoords.append(CGPoint(x: x, y: ulY))
     }
 
     let dlPath = buildSmoothWavePath(coords: dlCoords)
     let ulPath = buildSmoothWavePath(coords: ulCoords)
 
-    func applyMask(leftRatio: CGFloat, rightRatio: CGFloat) {
+    func applyLeftFadeMask(leftRatio: CGFloat) {
         ctx.saveGState()
         ctx.setBlendMode(.destinationIn)
         let clear = makeColor(1, 1, 1, 0)
         let solid = makeColor(1, 1, 1, 1)
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [clear, solid, solid, clear] as CFArray, locations: [0, leftRatio, 1.0 - rightRatio, 1.0]) {
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [clear, solid, solid] as CFArray, locations: [0, leftRatio, 1.0]) {
             ctx.drawLinearGradient(g, start: CGPoint(x: waveRect.minX, y: 0), end: CGPoint(x: waveRect.maxX, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
         ctx.restoreGState()
     }
 
-    // Area fills
+    func applyFloorFadeMask() {
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationIn)
+        let floorA: CGFloat = isDark ? 0.20 : 0.24
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [makeColor(1, 1, 1, floorA), makeColor(1, 1, 1, 1)] as CFArray, locations: [0, 1]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: plotBottom), end: CGPoint(x: 0, y: plotBottom + 5.5), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        ctx.restoreGState()
+    }
+
+    // Area fills (fixed 11% download / 8% upload downward fade, left 16% / right 0% edge fade)
     ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    for (path, coords, tint, topA, midA) in [
-        (ulPath, ulCoords, uploadTint, isDark ? CGFloat(0.14) : 0.13, isDark ? CGFloat(0.04) : 0.035),
-        (dlPath, dlCoords, downloadTint, isDark ? CGFloat(0.42) : 0.36, isDark ? CGFloat(0.15) : 0.13)
+    for (path, coords, crestY, tint, topA) in [
+        (ulPath, ulCoords, max(maxUlY, plotBottom + 10.0), uploadTint, CGFloat(0.08)),
+        (dlPath, dlCoords, max(maxDlY, plotBottom + 10.0), downloadTint, CGFloat(0.11))
     ] {
         if let first = coords.first, let last = coords.last {
             let fill = path.mutableCopy() ?? CGMutablePath()
@@ -273,30 +313,31 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
             ctx.clip()
             if let g = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [tint.withAlphaComponent(topA).cgColor, tint.withAlphaComponent(midA).cgColor, tint.withAlphaComponent(0).cgColor] as CFArray,
-                locations: [0, 0.52, 1]
+                colors: [tint.withAlphaComponent(topA).cgColor, tint.withAlphaComponent(topA * 0.36).cgColor, tint.withAlphaComponent(0).cgColor] as CFArray,
+                locations: [0, 0.55, 1]
             ) {
-                ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: waveRect.maxY), end: CGPoint(x: 0, y: waveRect.minY), options: [.drawsBeforeStartLocation])
+                ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: crestY), end: CGPoint(x: 0, y: waveRect.minY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             ctx.restoreGState()
         }
     }
-    applyMask(leftRatio: 0.22, rightRatio: 0.06)
+    applyLeftFadeMask(leftRatio: 0.16)
     ctx.endTransparencyLayer()
 
-    // Strokes
+    // Strokes (fixed 1.55pt/96% download, 1.35pt/94% upload, floor quiet fade + left 16% edge fade)
     ctx.beginTransparencyLayer(auxiliaryInfo: nil)
     ctx.saveGState()
     ctx.addPath(ulPath)
-    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.84 : 0.82).cgColor)
+    ctx.setStrokeColor(uploadTint.withAlphaComponent(0.94).cgColor)
     ctx.setLineWidth(1.35); ctx.setLineCap(.round); ctx.setLineJoin(.round)
     ctx.strokePath()
     ctx.addPath(dlPath)
-    ctx.setStrokeColor(downloadTint.withAlphaComponent(1.0).cgColor)
-    ctx.setLineWidth(1.95); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.setStrokeColor(downloadTint.withAlphaComponent(0.96).cgColor)
+    ctx.setLineWidth(1.55); ctx.setLineCap(.round); ctx.setLineJoin(.round)
     ctx.strokePath()
     ctx.restoreGState()
-    applyMask(leftRatio: 0.22, rightRatio: 0.06)
+    applyFloorFadeMask()
+    applyLeftFadeMask(leftRatio: 0.16)
     ctx.endTransparencyLayer()
 
     // 3. Bottom network row: monochrome wifi symbol + Wi-Fi 192.168.1.23 + copy glyph
@@ -312,7 +353,7 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
 
 func renderHero(theme: HeroTheme, appVersion: String) {
     let widthPt: CGFloat = 760
-    let heightPt: CGFloat = 340
+    let heightPt: CGFloat = 372
     let scale: CGFloat = 2.0
     let pixelW = Int(widthPt * scale)
     let pixelH = Int(heightPt * scale)
@@ -428,9 +469,9 @@ func renderHero(theme: HeroTheme, appVersion: String) {
 
     drawWaveWidget(origin: CGPoint(x: waveX, y: menuBarY + 5), uploadText: "1.24 MB/s", downloadText: "48.6 MB/s", tint: barInk)
 
-    // 3. Expanded Wave v2.0 Native Dropdown Menu (Live Wave Header + 3 clean rows)
-    let menuW: CGFloat = 244
-    let menuH: CGFloat = 210
+    // 3. Expanded Wave Native Dropdown Menu (Live Wave Header 256x122 + 3 clean rows)
+    let menuW: CGFloat = 256
+    let menuH: CGFloat = 250
     let menuX = min(pillX, widthPt - menuW - 18)
     let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
@@ -458,7 +499,7 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     let previewFont = NSFont.systemFont(ofSize: 12, weight: .regular)
 
     // Wave Header inside top of main menu
-    drawWaveMenuHeader(origin: CGPoint(x: menuX, y: menuY + menuH - 90), width: menuW, isDark: theme.isDark, in: ctx)
+    drawWaveMenuHeader(origin: CGPoint(x: menuX, y: menuY + menuH - 130), width: menuW, isDark: theme.isDark, in: ctx)
 
     func drawRow(
         in rectX: CGFloat,
@@ -515,7 +556,7 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         }
     }
 
-    var rowY = menuY + menuH - 96
+    var rowY = menuY + menuH - 136
     ctx.setFillColor(sepColor)
     ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
 

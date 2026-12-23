@@ -23,7 +23,12 @@
 "display.standard" = "标准";
 "display.compact" = "紧凑";
 
-"header.peak" = "峰值";
+"header.now" = "刚刚";
+"header.no_data" = "无记录";
+"header.ago_seconds" = "%d 秒前";
+"header.ago_half_seconds" = "%@ 秒前";
+"header.ago_minutes" = "%d 分钟前";
+"header.ago_minutes_seconds" = "%d 分 %d 秒前";
 "header.span_seconds" = "%d 秒";
 "header.span_minutes" = "%d 分钟";
 "header.offline" = "未连接";

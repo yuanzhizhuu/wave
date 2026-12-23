@@ -2,5 +2,8 @@
 build/
 dist/
 
+# Local internal design specs & notes (not synced to GitHub)
+notes/
+
 # macOS metadata
 .DS_Store

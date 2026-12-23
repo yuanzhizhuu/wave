@@ -47,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case text(String)
         case arrowPreview(ArrowStyle, isSubmenu: Bool)
     }
+    private enum MenuItemHighlightState {
+        case normal
+        case active
+        case inactiveParent
+    }
     private var menuTitleParts: [ObjectIdentifier: (label: String, accessory: MenuItemAccessory)] = [:]
     private var highlightedItemsByMenu: [ObjectIdentifier: NSMenuItem] = [:]
 
@@ -64,8 +69,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastRenderedSnapshot: RenderSnapshot?
     private var lastUploadRate: Double = 0
     private var lastDownloadRate: Double = 0
-    private var uploadIdleTicks: Int = 0
-    private var downloadIdleTicks: Int = 0
     private var lastNetworkInfo = ActiveNetworkInfo(
         isOffline: false,
         isWiFi: true,
@@ -108,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             history: speedHistory.chronologicalPoints(),
             currentUploadBytesPerSec: 0,
             currentDownloadBytesPerSec: 0,
+            refreshInterval: settings.refreshInterval,
             windowSeconds: Double(speedHistory.capacity) * settings.refreshInterval,
             networkInfo: initialNetworkInfo,
             unitMode: settings.unitMode,
@@ -176,7 +180,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsRootItem = NSMenuItem(title: L("menu.settings"), action: nil, keyEquivalent: "")
         settingsSubmenu = NSMenu()
         settingsSubmenu.autoenablesItems = false
-        settingsSubmenu.delegate = self
 
         // Refresh Interval submenu
         intervalRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -209,7 +212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Display Style submenu (Standard / Compact)
         displayStyleRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         displayStyleSubmenu = NSMenu()
-        displayStyleSubmenu.delegate = self
         displayStyleMenuItems = []
         for (index, _) in DisplayStyle.allCases.enumerated() {
             let item = NSMenuItem(title: "", action: #selector(selectDisplayStyle(_:)), keyEquivalent: "")
@@ -224,7 +226,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Arrow Style submenu
         arrowRootItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         arrowSubmenu = NSMenu()
-        arrowSubmenu.delegate = self
         arrowMenuItems = []
         for (index, style) in ArrowStyle.allCases.enumerated() {
             let item = NSMenuItem(title: "", action: #selector(selectArrowStyle(_:)), keyEquivalent: "")
@@ -269,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
+        bindSubmenuDelegates(in: menu)
         refreshStaticMenuLabelsOnMain()
         statusItem.menu = menu
     }
@@ -276,9 +278,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func styledMenuTitle(
         label: String,
         accessory: MenuItemAccessory,
-        highlighted: Bool = false
+        highlightState: MenuItemHighlightState = .normal
     ) -> NSAttributedString {
-        // Omit foregroundColor on main label so AppKit automatically inverts it to white on blue hover highlight.
+        // Omit foregroundColor on main label so AppKit automatically adapts it across normal, blue active, and grey inactive-parent pills.
         let result = NSMutableAttributedString(
             string: label,
             attributes: [
@@ -287,9 +289,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         switch accessory {
         case .text(let value):
-            let valueColor: NSColor = highlighted
-                ? NSColor.white.withAlphaComponent(0.78)
-                : NSColor.tertiaryLabelColor
+            let valueColor: NSColor
+            switch highlightState {
+            case .normal:
+                valueColor = NSColor.tertiaryLabelColor
+            case .active:
+                valueColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.78)
+            case .inactiveParent:
+                valueColor = NSColor.secondaryLabelColor
+            }
             result.append(
                 NSAttributedString(
                     string: "  \(value)",
@@ -301,10 +309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
         case .arrowPreview(let style, let isSubmenu):
             let previewColor: NSColor
-            if highlighted {
-                previewColor = NSColor.white.withAlphaComponent(0.84)
-            } else {
+            switch highlightState {
+            case .normal:
                 previewColor = isSubmenu ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+            case .active:
+                previewColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.84)
+            case .inactiveParent:
+                previewColor = NSColor.secondaryLabelColor
             }
             result.append(
                 NSAttributedString(
@@ -318,15 +329,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return result
     }
 
-    private func isMenuItemHighlighted(_ item: NSMenuItem) -> Bool {
-        guard item.isEnabled, let parentMenu = item.menu else { return false }
-        return highlightedItemsByMenu[ObjectIdentifier(parentMenu)] === item
+    private func highlightState(for item: NSMenuItem) -> MenuItemHighlightState {
+        guard item.isEnabled, let parentMenu = item.menu else { return .normal }
+        guard highlightedItemsByMenu[ObjectIdentifier(parentMenu)] === item else { return .normal }
+        if let submenu = item.submenu, highlightedItemsByMenu[ObjectIdentifier(submenu)] != nil {
+            return .inactiveParent
+        }
+        return .active
+    }
+
+    private func refreshMenuItemHighlightAppearance(_ item: NSMenuItem) {
+        let state = highlightState(for: item)
+        if item === checkUpdatesItem {
+            updateCheckUpdatesDotHighlight(state == .active)
+        }
+        if let parts = menuTitleParts[ObjectIdentifier(item)] {
+            item.attributedTitle = styledMenuTitle(
+                label: parts.label,
+                accessory: parts.accessory,
+                highlightState: state
+            )
+        }
     }
 
     private func applyMenuTitle(to item: NSMenuItem, label: String, value: String) {
         let accessory = MenuItemAccessory.text(value)
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
-        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlighted: isMenuItemHighlighted(item))
+        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
 
     private func applyArrowPreviewMenuTitle(
@@ -337,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) {
         let accessory = MenuItemAccessory.arrowPreview(style, isSubmenu: isSubmenu)
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
-        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlighted: isMenuItemHighlighted(item))
+        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
 
     private func refreshStaticMenuLabelsOnMain() {
@@ -448,7 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if let release = updateChecker.availableRelease,
                   updateChecker.skippedVersion != release.version {
             checkUpdatesItem.state = .on
-            updateCheckUpdatesDotHighlight(isMenuItemHighlighted(checkUpdatesItem))
+            updateCheckUpdatesDotHighlight(highlightState(for: checkUpdatesItem) == .active)
             checkUpdatesItem.title = ""
             checkUpdatesItem.isEnabled = true
             applyMenuTitle(
@@ -577,30 +606,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorTimer = timer
     }
 
-    /// Instant response on spikes; light decay on abrupt drops so short intervals glide instead of flickering.
-    private func smoothRate(
-        raw: Double,
-        previous: Double,
-        idleTicks: inout Int,
-        interval: TimeInterval
-    ) -> Double {
-        let floor = SpeedFormatter.noiseFloorBytesPerSec
-
-        if raw >= floor {
-            idleTicks = 0
-            if raw >= previous {
-                return raw
-            }
-            let rawWeight = (interval <= 1.0) ? 0.70 : 0.85
-            return raw * rawWeight + previous * (1.0 - rawWeight)
-        }
-
-        idleTicks += 1
-        // Allow at most one soft glide-down frame on fast intervals when dropping from an active burst.
-        if idleTicks == 1 && interval <= 1.0 && previous >= floor * 4.0 {
-            return previous * 0.35
-        }
-        return 0
+    /// Filters sub-1 KB/s background protocol chatter to zero while preserving exact measured rates.
+    private func filteredRate(_ raw: Double) -> Double {
+        raw >= SpeedFormatter.noiseFloorBytesPerSec ? raw : 0
     }
 
     private func makeMenuHeaderSnapshotOnMonitorQueue() -> MenuHeaderSnapshot {
@@ -608,6 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             history: speedHistory.chronologicalPoints(),
             currentUploadBytesPerSec: lastUploadRate,
             currentDownloadBytesPerSec: lastDownloadRate,
+            refreshInterval: monitorConfig.refreshInterval,
             windowSeconds: Double(speedHistory.capacity) * monitorConfig.refreshInterval,
             networkInfo: lastNetworkInfo,
             unitMode: monitorConfig.unitMode,
@@ -632,8 +641,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if info.isOffline {
             lastUploadRate = 0
             lastDownloadRate = 0
-            uploadIdleTicks = 0
-            downloadIdleTicks = 0
         }
 
         if info.isOffline != wasOffline {
@@ -662,39 +669,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         lastNetworkInfo = sample.networkInfo
 
-        let smoothedUpload: Double
-        let smoothedDownload: Double
+        let uploadRate: Double
+        let downloadRate: Double
         if sample.networkInfo.isOffline {
-            smoothedUpload = 0
-            smoothedDownload = 0
-            uploadIdleTicks = 0
-            downloadIdleTicks = 0
+            uploadRate = 0
+            downloadRate = 0
         } else {
-            smoothedUpload = smoothRate(
-                raw: sample.uploadBytesPerSec,
-                previous: lastUploadRate,
-                idleTicks: &uploadIdleTicks,
-                interval: monitorConfig.refreshInterval
-            )
-            smoothedDownload = smoothRate(
-                raw: sample.downloadBytesPerSec,
-                previous: lastDownloadRate,
-                idleTicks: &downloadIdleTicks,
-                interval: monitorConfig.refreshInterval
-            )
+            uploadRate = filteredRate(sample.uploadBytesPerSec)
+            downloadRate = filteredRate(sample.downloadBytesPerSec)
         }
 
-        lastUploadRate = smoothedUpload
-        lastDownloadRate = smoothedDownload
-        speedHistory.append(upload: smoothedUpload, download: smoothedDownload)
+        lastUploadRate = uploadRate
+        lastDownloadRate = downloadRate
+        speedHistory.append(upload: uploadRate, download: downloadRate)
 
         let uploadStr = SpeedFormatter.formatRate(
-            smoothedUpload,
+            uploadRate,
             mode: monitorConfig.unitMode,
             displayStyle: monitorConfig.displayStyle
         )
         let downloadStr = SpeedFormatter.formatRate(
-            smoothedDownload,
+            downloadRate,
             mode: monitorConfig.unitMode,
             displayStyle: monitorConfig.displayStyle
         )
@@ -761,8 +756,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func resetDisplayedRatesOnMonitorQueue() {
         lastUploadRate = 0
         lastDownloadRate = 0
-        uploadIdleTicks = 0
-        downloadIdleTicks = 0
         lastNetworkInfo = monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
         let zeroText = SpeedFormatter.formatRate(
             0,
@@ -811,33 +804,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Menu Delegate & Actions
 
-    private func isTrackedStyledMenu(_ menu: NSMenu) -> Bool {
-        menu === self.menu ||
-        menu === self.settingsSubmenu ||
-        menu === self.displayStyleSubmenu ||
-        menu === self.arrowSubmenu
+    /// Recursively attaches `self` as delegate across the entire menu tree so any nested submenu
+    /// automatically participates in 3-state highlight tracking without maintaining a hardcoded menu list.
+    private func bindSubmenuDelegates(in menu: NSMenu) {
+        for item in menu.items {
+            guard let submenu = item.submenu else { continue }
+            if submenu.delegate == nil {
+                submenu.delegate = self
+            }
+            bindSubmenuDelegates(in: submenu)
+        }
+    }
+
+    private func refreshParentHighlight(for submenu: NSMenu) {
+        guard let supermenu = submenu.supermenu,
+              let parentItem = supermenu.items.first(where: { $0.submenu === submenu }) else {
+            return
+        }
+        refreshMenuItemHighlightAppearance(parentItem)
     }
 
     private func clearHighlight(for menu: NSMenu) {
         let key = ObjectIdentifier(menu)
         if let previous = highlightedItemsByMenu.removeValue(forKey: key) {
-            if previous === checkUpdatesItem {
-                updateCheckUpdatesDotHighlight(false)
-            }
-            if let parts = menuTitleParts[ObjectIdentifier(previous)] {
-                previous.attributedTitle = styledMenuTitle(
-                    label: parts.label,
-                    accessory: parts.accessory,
-                    highlighted: false
-                )
-            }
+            refreshMenuItemHighlightAppearance(previous)
         }
+        refreshParentHighlight(for: menu)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        if isTrackedStyledMenu(menu) {
-            clearHighlight(for: menu)
-        }
+        bindSubmenuDelegates(in: menu)
+        clearHighlight(for: menu)
 
         if menu === self.arrowSubmenu {
             for (index, item) in arrowMenuItems.enumerated() {
@@ -896,21 +893,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
-        guard isTrackedStyledMenu(menu) else { return }
-
         let key = ObjectIdentifier(menu)
-        if let previous = highlightedItemsByMenu[key], previous !== item {
-            if previous === checkUpdatesItem {
-                updateCheckUpdatesDotHighlight(false)
-            }
-            if let parts = menuTitleParts[ObjectIdentifier(previous)] {
-                previous.attributedTitle = styledMenuTitle(
-                    label: parts.label,
-                    accessory: parts.accessory,
-                    highlighted: false
-                )
-            }
-        }
+        let previous = highlightedItemsByMenu[key]
 
         if let item {
             highlightedItemsByMenu[key] = item
@@ -918,24 +902,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             highlightedItemsByMenu.removeValue(forKey: key)
         }
 
-        if let current = item, current.isEnabled {
-            if current === checkUpdatesItem {
-                updateCheckUpdatesDotHighlight(true)
-            }
-            if let parts = menuTitleParts[ObjectIdentifier(current)] {
-                current.attributedTitle = styledMenuTitle(
-                    label: parts.label,
-                    accessory: parts.accessory,
-                    highlighted: true
-                )
-            }
+        if let previous, previous !== item {
+            refreshMenuItemHighlightAppearance(previous)
         }
+        if let current = item {
+            refreshMenuItemHighlightAppearance(current)
+        }
+        refreshParentHighlight(for: menu)
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        if isTrackedStyledMenu(menu) {
-            clearHighlight(for: menu)
-        }
+        clearHighlight(for: menu)
 
         if menu === self.menu {
             menuHeaderView.resetTransientState()
@@ -948,12 +925,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectRefreshInterval(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < SettingsStore.supportedIntervals.count else { return }
         let newInterval = SettingsStore.supportedIntervals[sender.tag].value
+        guard abs(newInterval - settings.refreshInterval) >= 0.01 else { return }
+
         settings.refreshInterval = newInterval
         refreshStaticMenuLabelsOnMain()
 
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.refreshInterval = newInterval
+            self.speedHistory.clear()
+            self.monitor.resetBaseline()
+            _ = self.monitor.sample(
+                expectedInterval: newInterval,
+                onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
+            )
             self.rescheduleTimerOnMonitorQueue()
             self.pushMenuHeaderSnapshotIfOpenOnMonitorQueue()
         }

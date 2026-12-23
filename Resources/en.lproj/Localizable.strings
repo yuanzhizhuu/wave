@@ -23,7 +23,12 @@
 "display.standard" = "Standard";
 "display.compact" = "Compact";
 
-"header.peak" = "Peak";
+"header.now" = "Now";
+"header.no_data" = "No data";
+"header.ago_seconds" = "%ds ago";
+"header.ago_half_seconds" = "%@s ago";
+"header.ago_minutes" = "%dm ago";
+"header.ago_minutes_seconds" = "%dm %ds ago";
 "header.span_seconds" = "%ds";
 "header.span_minutes" = "%dm";
 "header.offline" = "No Connection";

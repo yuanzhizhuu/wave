@@ -26,7 +26,7 @@ A minimal macOS menu bar network speed monitor.
 - Reads physical network interfaces only — stays accurate with VPN, proxy, TUN, and split-tunnel setups (Clash, Surge, Sing-box, WireGuard, Tailscale, etc.) without double-counting.
 - Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
 - Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
-- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with hover peak & time span, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Refresh, Unit, Display, Arrows, Interface, and Open at Login) alongside GitHub Releases update check.
+- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with interactive point-by-point hover scrubbing, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Refresh, Unit, Display, Arrows, Interface, and Open at Login) alongside GitHub Releases update check.
 - Follows system language (English and Simplified Chinese).
 
 ## Requirements
