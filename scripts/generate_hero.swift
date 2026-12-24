@@ -197,17 +197,47 @@ func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
     ctx.restoreGState()
 }
 
-func sparklineNormalizedHeight(forBytesPerSec bytesPerSec: Double) -> CGFloat {
+func sparklineHeightPt(forBytesPerSec bytesPerSec: Double) -> Double {
     guard bytesPerSec.isFinite, bytesPerSec >= 1024.0 else { return 0 }
-    let anchorsK: [Double] = [1, 10, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400]
-    let anchorsH: [Double] = [1, 3.2, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60]
+    let anchorsK: [Double] = [1, 10, 20, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400]
+    let anchorsH: [Double] = [0.45, 1.50, 2.75, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60]
     let x = bytesPerSec / 1024.0
-    if x <= anchorsK[0] { return CGFloat(anchorsH[0] / 64.0) }
+    if x <= anchorsK[0] { return anchorsH[0] }
     for i in 1..<anchorsK.count where x <= anchorsK[i] {
         let t = log(x / anchorsK[i - 1]) / log(anchorsK[i] / anchorsK[i - 1])
-        return CGFloat((anchorsH[i - 1] + t * (anchorsH[i] - anchorsH[i - 1])) / 64.0)
+        return min(64.0, max(0.0, anchorsH[i - 1] + t * (anchorsH[i] - anchorsH[i - 1])))
     }
-    return CGFloat(min(1.0, max(0.0, (64.0 - 4.0 * pow(102400.0 / x, 0.65)) / 64.0)))
+    return min(64.0, max(0.0, 64.0 - 4.0 * pow(102400.0 / x, 0.65)))
+}
+
+func bilateralSmoothHeightsPt(_ rawHeightsPt: [Double], sigmaSpatial: Double = 1.1, sigmaRangePt: Double = 1.6) -> [Double] {
+    let n = rawHeightsPt.count
+    guard n >= 2 else { return rawHeightsPt }
+    let radius = 2
+    let twoSigS2 = 2.0 * sigmaSpatial * sigmaSpatial
+    let twoSigR2 = 2.0 * sigmaRangePt * sigmaRangePt
+    let spatialWeights: [Double] = (-radius...radius).map { k in exp(-Double(k * k) / twoSigS2) }
+    var smoothed = [Double](repeating: 0, count: n)
+    for i in 0..<n {
+        let hi = rawHeightsPt[i]
+        guard hi > 0 else {
+            smoothed[i] = 0
+            continue
+        }
+        var sum = 0.0
+        var total = 0.0
+        for j in max(0, i - radius)...min(n - 1, i + radius) {
+            let hj = rawHeightsPt[j]
+            let ws = spatialWeights[j - i + radius]
+            let dh = hj - hi
+            let wr = exp(-(dh * dh) / twoSigR2)
+            let w = ws * wr
+            sum += w * hj
+            total += w
+        }
+        smoothed[i] = total > 0 ? min(64.0, max(0.0, sum / total)) : hi
+    }
+    return smoothed
 }
 
 func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: CGContext) {
@@ -238,7 +268,7 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     let dnStr = NSAttributedString(string: "48.6 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
     dnStr.draw(at: CGPoint(x: cursorX, y: topMidY - dnStr.size().height * 0.5))
 
-    // 2. Borderless dual-wave sparkline (y = 26 .. 100 relative to origin, 246x74 canvas -> 236x64 plot)
+    // 2. Borderless Soft Tide dual-wave sparkline (y = 26 .. 100 relative to origin, 246x74 canvas -> 236x64 plot)
     let waveRect = CGRect(x: origin.x + 5.0, y: origin.y + 26.0, width: width - 10.0, height: 74.0)
     let plotLeft = waveRect.minX + 5.0
     let plotRight = waveRect.maxX - 5.0
@@ -248,10 +278,10 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
     let stepX = (plotRight - plotLeft) / CGFloat(count - 1)
 
     let mb: Double = 1024.0 * 1024.0
-    var dlCoords: [CGPoint] = []
-    var ulCoords: [CGPoint] = []
-    var maxDlY = plotBottom
-    var maxUlY = plotBottom
+    var rawDlH: [Double] = []
+    var rawUlH: [Double] = []
+    rawDlH.reserveCapacity(count)
+    rawUlH.reserveCapacity(count)
     for i in 0..<count {
         let t = Double(i) / Double(count - 1)
         // Realistic download progression from everyday browsing (~0.3-4 MB/s) into a 48.6 MB/s download burst
@@ -262,19 +292,28 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
         let ulMB = (i == count - 1)
             ? 1.24
             : max(0.03, 0.09 + 0.42 * exp(-pow((t - 0.34) / 0.14, 2)) + 0.26 * exp(-pow((t - 0.70) / 0.12, 2)) + 1.15 * exp(-pow((t - 1.0) / 0.15, 2)))
-        let dlNorm = sparklineNormalizedHeight(forBytesPerSec: dlMB * mb)
-        let ulNorm = sparklineNormalizedHeight(forBytesPerSec: ulMB * mb)
+        rawDlH.append(sparklineHeightPt(forBytesPerSec: dlMB * mb))
+        rawUlH.append(sparklineHeightPt(forBytesPerSec: ulMB * mb))
+    }
+
+    let smoothDlH = bilateralSmoothHeightsPt(rawDlH)
+    let smoothUlH = bilateralSmoothHeightsPt(rawUlH)
+
+    let heightScale = plotHeight / 64.0
+    let plotTop = plotBottom + plotHeight
+    var dlCoords: [CGPoint] = []
+    var ulCoords: [CGPoint] = []
+    for i in 0..<count {
         let x = plotLeft + CGFloat(i) * stepX
-        let dlY = plotBottom + dlNorm * plotHeight
-        let ulY = plotBottom + ulNorm * plotHeight
-        if dlY > maxDlY { maxDlY = dlY }
-        if ulY > maxUlY { maxUlY = ulY }
+        let dlY = plotBottom + CGFloat(smoothDlH[i]) * heightScale
+        let ulY = plotBottom + CGFloat(smoothUlH[i]) * heightScale
         dlCoords.append(CGPoint(x: x, y: dlY))
         ulCoords.append(CGPoint(x: x, y: ulY))
     }
 
     let dlPath = buildSmoothWavePath(coords: dlCoords)
     let ulPath = buildSmoothWavePath(coords: ulCoords)
+    let fillLocations: [CGFloat] = [0.0, 2.0 / 64.0, 6.0 / 64.0, 20.0 / 64.0, 40.0 / 64.0, 1.0]
 
     func applyLeftFadeMask(leftRatio: CGFloat) {
         ctx.saveGState()
@@ -287,56 +326,82 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
         ctx.restoreGState()
     }
 
-    func applyFloorFadeMask() {
+    func applyVerticalMask(startY: CGFloat, endY: CGFloat, stops: [(CGFloat, CGFloat)]) {
         ctx.saveGState()
         ctx.setBlendMode(.destinationIn)
-        let floorA: CGFloat = isDark ? 0.20 : 0.24
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [makeColor(1, 1, 1, floorA), makeColor(1, 1, 1, 1)] as CFArray, locations: [0, 1]) {
-            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: plotBottom), end: CGPoint(x: 0, y: plotBottom + 5.5), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        let colors = stops.map { makeColor(1, 1, 1, $0.1) }
+        let locations = stops.map(\.0)
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: startY), end: CGPoint(x: 0, y: endY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
         ctx.restoreGState()
     }
 
-    // Area fills (fixed 11% download / 8% upload downward fade, left 16% / right 0% edge fade)
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    for (path, coords, crestY, tint, topA) in [
-        (ulPath, ulCoords, max(maxUlY, plotBottom + 10.0), uploadTint, CGFloat(0.08)),
-        (dlPath, dlCoords, max(maxDlY, plotBottom + 10.0), downloadTint, CGFloat(0.11))
-    ] {
-        if let first = coords.first, let last = coords.last {
-            let fill = path.mutableCopy() ?? CGMutablePath()
-            fill.addLine(to: CGPoint(x: last.x, y: waveRect.minY))
-            fill.addLine(to: CGPoint(x: first.x, y: waveRect.minY))
-            fill.closeSubpath()
-            ctx.saveGState()
-            ctx.addPath(fill)
-            ctx.clip()
-            if let g = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [tint.withAlphaComponent(topA).cgColor, tint.withAlphaComponent(topA * 0.36).cgColor, tint.withAlphaComponent(0).cgColor] as CFArray,
-                locations: [0, 0.55, 1]
-            ) {
-                ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: crestY), end: CGPoint(x: 0, y: waveRect.minY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            }
-            ctx.restoreGState()
+    func drawFixedFill(path: CGMutablePath, coords: [CGPoint], tint: NSColor, alphas: [CGFloat]) {
+        guard let first = coords.first, let last = coords.last else { return }
+        let fill = path.mutableCopy() ?? CGMutablePath()
+        fill.addLine(to: CGPoint(x: last.x, y: plotBottom))
+        fill.addLine(to: CGPoint(x: first.x, y: plotBottom))
+        fill.closeSubpath()
+        ctx.saveGState()
+        ctx.addPath(fill)
+        ctx.clip()
+        let colors = alphas.map { tint.withAlphaComponent($0).cgColor }
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: fillLocations) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: plotBottom), end: CGPoint(x: 0, y: plotTop), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
+        ctx.restoreGState()
     }
+
+    // Whisper resting horizon
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    let horizon = CGMutablePath()
+    horizon.move(to: CGPoint(x: plotLeft, y: plotBottom))
+    horizon.addLine(to: CGPoint(x: plotRight, y: plotBottom))
+    ctx.addPath(horizon)
+    ctx.setStrokeColor(isDark ? makeColor(1, 1, 1, 0.09) : makeColor(0, 0, 0, 0.08))
+    ctx.setLineWidth(0.9)
+    ctx.strokePath()
     applyLeftFadeMask(leftRatio: 0.16)
     ctx.endTransparencyLayer()
 
-    // Strokes (fixed 1.55pt/96% download, 1.35pt/94% upload, floor quiet fade + left 16% edge fade)
+    // Background Upload Layer: luminous warm-amber mist (fixed multi-stop gradient) + soft height-adaptive top rim
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    drawFixedFill(
+        path: ulPath,
+        coords: ulCoords,
+        tint: uploadTint,
+        alphas: isDark ? [0.00, 0.09, 0.24, 0.31, 0.36, 0.40] : [0.00, 0.07, 0.20, 0.25, 0.29, 0.33]
+    )
     ctx.beginTransparencyLayer(auxiliaryInfo: nil)
     ctx.saveGState()
     ctx.addPath(ulPath)
-    ctx.setStrokeColor(uploadTint.withAlphaComponent(0.94).cgColor)
-    ctx.setLineWidth(1.35); ctx.setLineCap(.round); ctx.setLineJoin(.round)
-    ctx.strokePath()
-    ctx.addPath(dlPath)
-    ctx.setStrokeColor(downloadTint.withAlphaComponent(0.96).cgColor)
-    ctx.setLineWidth(1.55); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.72 : 0.68).cgColor)
+    ctx.setLineWidth(1.05); ctx.setLineCap(.round); ctx.setLineJoin(.round)
     ctx.strokePath()
     ctx.restoreGState()
-    applyFloorFadeMask()
+    applyVerticalMask(startY: plotBottom + 0.55, endY: plotBottom + 4.5, stops: [(0.0, 0.0), (0.35, 0.68), (1.0, 1.0)])
+    ctx.endTransparencyLayer()
+    applyLeftFadeMask(leftRatio: 0.16)
+    ctx.endTransparencyLayer()
+
+    // Foreground Download Layer: glacier-blue silk ribbon + fixed multi-stop mist
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    drawFixedFill(
+        path: dlPath,
+        coords: dlCoords,
+        tint: downloadTint,
+        alphas: isDark ? [0.00, 0.04, 0.11, 0.17, 0.21, 0.24] : [0.00, 0.03, 0.09, 0.14, 0.17, 0.20]
+    )
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    ctx.saveGState()
+    ctx.addPath(dlPath)
+    ctx.setStrokeColor(downloadTint.withAlphaComponent(0.95).cgColor)
+    ctx.setLineWidth(1.30); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    ctx.strokePath()
+    ctx.restoreGState()
+    applyVerticalMask(startY: plotBottom, endY: plotBottom + 5.0, stops: [(0.0, isDark ? 0.22 : 0.26), (0.45, 0.72), (1.0, 1.0)])
+    ctx.endTransparencyLayer()
     applyLeftFadeMask(leftRatio: 0.16)
     ctx.endTransparencyLayer()
 
@@ -576,9 +641,9 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     rowY -= 19
     drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
 
-    // 4. Expanded Settings Submenu (expandable options above single divider, toggles below)
+    // 4. Expanded Settings Submenu (expandable options above single divider, toggle below)
     let subW: CGFloat = 204
-    let subH: CGFloat = 209
+    let subH: CGFloat = 183
     let subFirstRowInset: CGFloat = 21
     let subX = menuX - subW - 4
     let subY = settingsRowY + subFirstRowInset - subH
@@ -615,8 +680,6 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     ctx.fill(CGRect(x: subX + 14, y: subRowY, width: subW - 28, height: 0.75))
 
     subRowY -= 19
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Colored Icons")
-    subRowY -= 26
     drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Open at Login", checked: true)
 
     ctx.restoreGState() // End outer clip

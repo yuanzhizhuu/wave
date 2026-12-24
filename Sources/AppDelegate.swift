@@ -6,7 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let downloadText: String
         let arrowStyle: ArrowStyle
         let displayStyle: DisplayStyle
-        let coloredIcons: Bool
         let isOffline: Bool
     }
 
@@ -15,7 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var unitMode: SpeedUnitMode
         var displayStyle: DisplayStyle
         var arrowStyle: ArrowStyle
-        var coloredIcons: Bool
         var selectedInterfaceBSDName: String
         var isSystemAsleep: Bool
         var isDisplayAsleep: Bool
@@ -42,7 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scopeSubmenu: NSMenu!
     private var launchAtLoginItem: NSMenuItem!
     private var checkUpdatesItem: NSMenuItem!
-    private var coloredIconsItem: NSMenuItem!
     private var intervalMenuItems: [NSMenuItem] = []
     private var unitMenuItems: [NSMenuItem] = []
     private var displayStyleMenuItems: [NSMenuItem] = []
@@ -53,8 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private enum MenuItemAccessory {
         case text(String, emphasis: MenuAccessoryEmphasis)
-        case arrowPreview(ArrowStyle, colored: Bool)
-        case wavePreview(colored: Bool)
+        case arrowPreview(ArrowStyle)
+        case wavePreview
     }
     private enum MenuItemHighlightState {
         case normal
@@ -98,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             unitMode: settings.unitMode,
             displayStyle: settings.displayStyle,
             arrowStyle: settings.arrowStyle,
-            coloredIcons: settings.coloredIcons,
             selectedInterfaceBSDName: settings.selectedInterfaceBSDName,
             isSystemAsleep: false,
             isDisplayAsleep: false,
@@ -121,7 +117,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadText: initialZeroText,
             arrowStyle: settings.arrowStyle,
             displayStyle: settings.displayStyle,
-            coloredIcons: settings.coloredIcons,
             isOffline: initialNetworkInfo.isOffline
         )
         applyRenderSnapshotOnMain(initialSnapshot)
@@ -224,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = NSMenuItem(title: "", action: #selector(selectArrowStyle(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
-            applyArrowPreviewMenuTitle(to: item, label: style.title, style: style, colored: settings.coloredIcons)
+            applyArrowPreviewMenuTitle(to: item, label: style.title, style: style)
             arrowSubmenu.addItem(item)
             arrowMenuItems.append(item)
         }
@@ -267,18 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         settingsSubmenu.addItem(NSMenuItem.separator())
 
-        // Pre-reserve exact checkmark gutter on toggle items so flipping ON/OFF never shifts labels horizontally.
-        coloredIconsItem = NSMenuItem(title: L("settings.colored_icons"), action: #selector(toggleColoredIcons), keyEquivalent: "")
-        coloredIconsItem.target = self
-        let stateSize = coloredIconsItem.onStateImage?.size ?? NSSize(width: 18, height: 17)
-        let emptyStateSpacer = NSImage(size: stateSize)
-        emptyStateSpacer.isTemplate = false
-        coloredIconsItem.offStateImage = emptyStateSpacer
-        settingsSubmenu.addItem(coloredIconsItem)
-
-        // Launch at Login toggle
+        // Launch at Login toggle (pre-reserve checkmark gutter so flipping ON/OFF never shifts labels horizontally)
         launchAtLoginItem = NSMenuItem(title: L("settings.launch_at_login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginItem.target = self
+        let stateSize = launchAtLoginItem.onStateImage?.size ?? NSSize(width: 18, height: 17)
+        let emptyStateSpacer = NSImage(size: stateSize)
+        emptyStateSpacer.isTemplate = false
         launchAtLoginItem.offStateImage = emptyStateSpacer
         settingsSubmenu.addItem(launchAtLoginItem)
 
@@ -334,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     ]
                 )
             )
-        case .arrowPreview(let style, let colored):
+        case .arrowPreview(let style):
             let previewColor: NSColor
             switch highlightState {
             case .normal, .inactiveParent:
@@ -348,14 +337,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     attributes: [.font: NSFont.menuFont(ofSize: 12)]
                 )
             )
-            let useColor = colored && (highlightState != .active)
             let attachment = StatusBarRenderer.menuInlinePreviewAttachment(
                 for: style,
-                color: previewColor,
-                colored: useColor
+                color: previewColor
             )
             result.append(NSAttributedString(attachment: attachment))
-        case .wavePreview(let colored):
+        case .wavePreview:
             let previewColor: NSColor
             switch highlightState {
             case .normal, .inactiveParent:
@@ -369,10 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     attributes: [.font: NSFont.menuFont(ofSize: 12)]
                 )
             )
-            let useColor = colored && (highlightState != .active)
             let attachment = StatusBarRenderer.menuWavePreviewAttachment(
-                color: previewColor,
-                colored: useColor
+                color: previewColor
             )
             result.append(NSAttributedString(attachment: attachment))
         }
@@ -416,20 +401,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyArrowPreviewMenuTitle(
         to item: NSMenuItem,
         label: String,
-        style: ArrowStyle,
-        colored: Bool
+        style: ArrowStyle
     ) {
-        let accessory = MenuItemAccessory.arrowPreview(style, colored: colored)
+        let accessory = MenuItemAccessory.arrowPreview(style)
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
 
     private func applyWavePreviewMenuTitle(
         to item: NSMenuItem,
-        label: String,
-        colored: Bool
+        label: String
     ) {
-        let accessory = MenuItemAccessory.wavePreview(colored: colored)
+        let accessory = MenuItemAccessory.wavePreview
         menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
@@ -474,8 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 applyWavePreviewMenuTitle(
                     to: item,
-                    label: style.title,
-                    colored: settings.coloredIcons
+                    label: style.title
                 )
             }
         }
@@ -484,8 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyArrowPreviewMenuTitle(
             to: arrowRootItem,
             label: L("settings.arrow_style"),
-            style: settings.arrowStyle,
-            colored: settings.coloredIcons
+            style: settings.arrowStyle
         )
         for (index, item) in arrowMenuItems.enumerated() {
             let style = ArrowStyle.allCases[index]
@@ -493,11 +474,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             applyArrowPreviewMenuTitle(
                 to: item,
                 label: style.title,
-                style: style,
-                colored: settings.coloredIcons
+                style: style
             )
         }
-        coloredIconsItem.state = settings.coloredIcons ? .on : .off
 
         let scopeShortValue = settings.selectedInterfaceBSDName.isEmpty
             ? L("settings.interface_auto_short")
@@ -789,7 +768,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadText: downloadStr,
             arrowStyle: monitorConfig.arrowStyle,
             displayStyle: monitorConfig.displayStyle,
-            coloredIcons: monitorConfig.coloredIcons,
             isOffline: isOffline
         )
     }
@@ -918,7 +896,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadText: snapshot.downloadText,
             arrowStyle: snapshot.arrowStyle,
             displayStyle: snapshot.displayStyle,
-            coloredIcons: snapshot.coloredIcons,
             isOffline: snapshot.isOffline
         )
     }
@@ -963,8 +940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 applyArrowPreviewMenuTitle(
                     to: item,
                     label: style.title,
-                    style: style,
-                    colored: settings.coloredIcons
+                    style: style
                 )
             }
             return
@@ -982,8 +958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } else {
                     applyWavePreviewMenuTitle(
                         to: item,
-                        label: style.title,
-                        colored: settings.coloredIcons
+                        label: style.title
                     )
                 }
             }
@@ -1128,18 +1103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorQueue.async { [weak self] in
             guard let self else { return }
             self.monitorConfig.arrowStyle = newStyle
-            self.rerenderLastRatesOnMonitorQueue()
-        }
-    }
-
-    @objc private func toggleColoredIcons() {
-        let next = !settings.coloredIcons
-        settings.coloredIcons = next
-        refreshStaticMenuLabelsOnMain()
-
-        monitorQueue.async { [weak self] in
-            guard let self else { return }
-            self.monitorConfig.coloredIcons = next
             self.rerenderLastRatesOnMonitorQueue()
         }
     }

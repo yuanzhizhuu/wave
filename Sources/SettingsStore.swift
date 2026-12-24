@@ -67,8 +67,8 @@ final class SettingsStore {
         static let unitMode = "wave.settings.unitMode"
         static let displayStyle = "wave.settings.displayStyle"
         static let arrowStyle = "wave.settings.arrowStyle"
-        static let coloredIcons = "wave.settings.coloredIcons"
         static let selectedInterface = "wave.settings.selectedInterface"
+        static let legacyColoredIcons = "wave.settings.coloredIcons"
     }
 
     static let supportedIntervals: [(titleKey: String, value: TimeInterval)] = [
@@ -92,10 +92,6 @@ final class SettingsStore {
 
     var arrowStyle: ArrowStyle {
         didSet { defaults.set(arrowStyle.rawValue, forKey: Keys.arrowStyle) }
-    }
-
-    var coloredIcons: Bool {
-        didSet { defaults.set(coloredIcons, forKey: Keys.coloredIcons) }
     }
 
     /// Empty string means "Auto (all physical interfaces)".
@@ -134,7 +130,9 @@ final class SettingsStore {
             self.arrowStyle = .arrow
         }
 
-        self.coloredIcons = defaults.bool(forKey: Keys.coloredIcons)
+        if defaults.object(forKey: Keys.legacyColoredIcons) != nil {
+            defaults.removeObject(forKey: Keys.legacyColoredIcons)
+        }
         self.selectedInterfaceBSDName = defaults.string(forKey: Keys.selectedInterface) ?? ""
     }
 

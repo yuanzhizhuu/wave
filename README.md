@@ -22,11 +22,11 @@ A minimal macOS menu bar network speed monitor.
 
 ## What it does
 
-- Two-line `↑` / `↓` menu bar readout in Standard (`62pt`, `KB/s` / `Kbps`) or Compact (`42pt`, `K`) style, plus a minimal Wave dual-wave icon mode (`22pt`), monospaced digits, quiet offline indicator (`—`), monochrome template rendering by default, and optional Colored Icons matching the dropdown blue/amber palette.
+- Two-line `↑` / `↓` menu bar readout in Standard (`62pt`, `KB/s` / `Kbps`) or Compact (`42pt`, `K`) style, plus a minimal Wave dual-wave icon mode (`22pt`), monospaced digits, quiet offline indicator (`—`), and native monochrome template rendering that adapts automatically to light and dark menu bars.
 - Reads physical network interfaces only — stays accurate with VPN, proxy, TUN, and split-tunnel setups (Clash, Surge, Sing-box, WireGuard, Tailscale, etc.) without double-counting.
 - Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
 - Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
-- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with interactive point-by-point hover scrubbing, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Display, Arrows — hidden in Wave mode while keeping your last choice — Unit, Refresh, Interface, Colored Icons, and Open at Login) alongside GitHub Releases update check.
+- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with interactive point-by-point hover scrubbing, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Display, Arrows — hidden in Wave mode while keeping your last choice — Unit, Refresh, Interface, and Open at Login) alongside GitHub Releases update check.
 - Follows system language (English and Simplified Chinese).
 
 ## Requirements

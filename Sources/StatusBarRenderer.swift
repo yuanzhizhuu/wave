@@ -40,10 +40,6 @@ enum StatusBarRenderer {
         return (value, unit)
     }
 
-    private static var isCurrentDrawingDark: Bool {
-        NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
-
     static func drawArrow(
         style: ArrowStyle,
         isUp: Bool,
@@ -156,18 +152,15 @@ enum StatusBarRenderer {
     }
 
     /// Crisp vector side-by-side preview of an arrow style for inline menu display (`NSTextAttachment`),
-    /// matching the menu bar vector geometry 1:1 and automatically adapting to Light/Dark appearance when colored.
+    /// matching the menu bar vector geometry 1:1.
     static func menuInlinePreviewAttachment(
         for style: ArrowStyle,
-        color: NSColor,
-        colored: Bool = false
+        color: NSColor
     ) -> NSTextAttachment {
         let size = NSSize(width: 19, height: 12)
         let image = NSImage(size: size, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let isDark = isCurrentDrawingDark
-            let upColor = colored ? WavePalette.uploadColor(isDark: isDark).withAlphaComponent(0.92).cgColor : color.cgColor
-            let downColor = colored ? WavePalette.downloadColor(isDark: isDark).cgColor : color.cgColor
+            let cgColor = color.cgColor
 
             let scale: CGFloat
             switch style {
@@ -179,13 +172,13 @@ enum StatusBarRenderer {
             ctx.saveGState()
             ctx.translateBy(x: 4.8, y: centerY)
             ctx.scaleBy(x: scale, y: scale)
-            drawArrow(style: style, isUp: true, center: .zero, color: upColor, in: ctx)
+            drawArrow(style: style, isUp: true, center: .zero, color: cgColor, in: ctx)
             ctx.restoreGState()
 
             ctx.saveGState()
             ctx.translateBy(x: 14.2, y: centerY)
             ctx.scaleBy(x: scale, y: scale)
-            drawArrow(style: style, isUp: false, center: .zero, color: downColor, in: ctx)
+            drawArrow(style: style, isUp: false, center: .zero, color: cgColor, in: ctx)
             ctx.restoreGState()
 
             return true
@@ -200,23 +193,10 @@ enum StatusBarRenderer {
     }
 
     /// Crisp dual-wave vector preview for the Display -> Wave menu row (`NSTextAttachment`).
-    static func menuWavePreviewAttachment(
-        color: NSColor,
-        colored: Bool = false
-    ) -> NSTextAttachment {
+    static func menuWavePreviewAttachment(color: NSColor) -> NSTextAttachment {
         let size = NSSize(width: 19, height: 12)
         let image = NSImage(size: size, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let isDark = isCurrentDrawingDark
-            let upperColor: CGColor
-            let lowerColor: CGColor
-            if colored {
-                upperColor = WavePalette.uploadColor(isDark: isDark).withAlphaComponent(0.94).cgColor
-                lowerColor = WavePalette.downloadColor(isDark: isDark).cgColor
-            } else {
-                upperColor = color.cgColor
-                lowerColor = color.withAlphaComponent(0.58).cgColor
-            }
             drawWaveMark(
                 startX: 2.0,
                 endX: 17.0,
@@ -224,8 +204,8 @@ enum StatusBarRenderer {
                 separation: 2.25,
                 amplitude: 1.75,
                 lineWidth: 1.25,
-                upperColor: upperColor,
-                lowerColor: lowerColor,
+                upperColor: color.cgColor,
+                lowerColor: color.withAlphaComponent(0.58).cgColor,
                 in: ctx
             )
             return true
@@ -294,40 +274,69 @@ enum StatusBarRenderer {
         ctx.restoreGState()
     }
 
-    /// Renders a crisp Retina image for the macOS menu bar.
-    /// - Monochrome (`coloredIcons == false`): true macOS template image (`isTemplate = true`).
-    /// - Colored (`coloredIcons == true`): dynamic appearance-aware image sharing `WavePalette` with the dropdown menu.
+    private struct TextLayoutMetrics {
+        let width: CGFloat
+        let arrowCenterX: CGFloat
+        let valueX: CGFloat
+        let unitX: CGFloat
+        let columnGap: CGFloat
+        let topCenterY: CGFloat
+        let bottomCenterY: CGFloat
+
+        var valueWidth: CGFloat { unitX - columnGap - valueX }
+        var unitWidth: CGFloat { width - unitX }
+    }
+
+    private static func textLayoutMetrics(for style: DisplayStyle) -> TextLayoutMetrics? {
+        let midY = itemHeight * 0.5
+        let rowSpread: CGFloat = 5.0
+        switch style {
+        case .standard:
+            return TextLayoutMetrics(
+                width: standardItemWidth,
+                arrowCenterX: 5.0,
+                valueX: 9.0,
+                unitX: 38.5,
+                columnGap: 2.0,
+                topCenterY: midY + rowSpread,
+                bottomCenterY: midY - rowSpread
+            )
+        case .compact:
+            // Measured SF Pro bounds: max 3-digit+dot value ("99.9"/"8.88") = 21.77pt, max unit ("M") = 7.29pt.
+            // Left arrow edge = 1.47pt; clean ~2.2pt arrow-to-digit gap; right "M" edge = 40.79pt -> symmetric ~1.3pt margins in 42pt.
+            return TextLayoutMetrics(
+                width: compactItemWidth,
+                arrowCenterX: 4.5,
+                valueX: 9.5,
+                unitX: 33.5,
+                columnGap: 1.5,
+                topCenterY: midY + rowSpread,
+                bottomCenterY: midY - rowSpread
+            )
+        case .wave:
+            return nil
+        }
+    }
+
+    /// Renders a crisp monochrome macOS template image (`isTemplate = true`) for the menu bar.
     /// - Standard (`62pt`): preserved 3-column grid (`KB/s`, `Kbps`).
-    /// - Compact (`42pt`): optically tight 3-column grid for single-letter units (`K`, `M`, `G`), sized to exact SF Pro glyph bounds.
+    /// - Compact (`42pt`): optically tight 3-column grid for single-letter units (`K`, `M`, `G`).
     /// - Wave (`22pt`): optically centered twin-wave icon matching system Wi-Fi / Battery height & weight.
     static func render(
         uploadText: String,
         downloadText: String,
         arrowStyle: ArrowStyle,
         displayStyle: DisplayStyle = .standard,
-        coloredIcons: Bool = false,
         isOffline: Bool = false
     ) -> NSImage {
         let width = itemWidth(for: displayStyle)
         let size = NSSize(width: width, height: itemHeight)
-        let image = NSImage(size: size, flipped: false) { _ in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let isDark = isCurrentDrawingDark
-            let inkBase: NSColor = coloredIcons
-                ? (isDark ? NSColor.white : NSColor.black)
-                : NSColor.black
 
-            if displayStyle == .wave {
-                let upperColor: CGColor
-                let lowerColor: CGColor
-                if coloredIcons {
-                    let alpha: CGFloat = isOffline ? 0.36 : 0.96
-                    upperColor = WavePalette.uploadColor(isDark: isDark).withAlphaComponent(alpha).cgColor
-                    lowerColor = WavePalette.downloadColor(isDark: isDark).withAlphaComponent(isOffline ? 0.36 : 1.0).cgColor
-                } else {
-                    upperColor = inkBase.withAlphaComponent(isOffline ? 0.36 : 0.95).cgColor
-                    lowerColor = inkBase.withAlphaComponent(isOffline ? 0.24 : 0.58).cgColor
-                }
+        if displayStyle == .wave {
+            let image = NSImage(size: size, flipped: false) { _ in
+                guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                let upperColor = NSColor.black.withAlphaComponent(isOffline ? 0.36 : 0.95).cgColor
+                let lowerColor = NSColor.black.withAlphaComponent(isOffline ? 0.24 : 0.58).cgColor
                 drawWaveMark(
                     startX: 3.0,
                     endX: width - 3.0,
@@ -341,97 +350,61 @@ enum StatusBarRenderer {
                 )
                 return true
             }
+            image.isTemplate = true
+            return image
+        }
 
-            let midY = itemHeight * 0.5
-            let rowSpread: CGFloat = 5.0
-            let topCenterY = midY + rowSpread
-            let bottomCenterY = midY - rowSpread
+        guard let metrics = textLayoutMetrics(for: displayStyle) else {
+            return NSImage(size: size)
+        }
 
-            let arrowCenterX: CGFloat
-            let valueX: CGFloat
-            let unitX: CGFloat
-            let columnGap: CGFloat
-            switch displayStyle {
-            case .standard:
-                arrowCenterX = 5.0
-                valueX = 9.0
-                unitX = 38.5
-                columnGap = 2.0
-            case .compact:
-                // Measured SF Pro bounds: max 3-digit+dot value ("99.9"/"8.88") = 21.77pt, max unit ("M") = 7.29pt.
-                // Left arrow edge = 1.47pt; clean ~2.2pt arrow-to-digit gap; right "M" edge = 40.79pt -> symmetric ~1.3pt margins in 42pt.
-                arrowCenterX = 4.5
-                valueX = 9.5
-                unitX = 33.5
-                columnGap = 1.5
-            case .wave:
-                return true
-            }
-            let valueWidth = unitX - columnGap - valueX
-            let unitWidth = width - unitX
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
 
-            let upArrowColor: CGColor
-            let downArrowColor: CGColor
-            if coloredIcons {
-                let upAlpha: CGFloat = isOffline ? 0.38 : 0.94
-                let downAlpha: CGFloat = isOffline ? 0.38 : 1.0
-                upArrowColor = WavePalette.uploadColor(isDark: isDark).withAlphaComponent(upAlpha).cgColor
-                downArrowColor = WavePalette.downloadColor(isDark: isDark).withAlphaComponent(downAlpha).cgColor
-            } else {
-                let monoAlpha: CGFloat = isOffline ? 0.36 : 0.92
-                upArrowColor = inkBase.withAlphaComponent(monoAlpha).cgColor
-                downArrowColor = inkBase.withAlphaComponent(monoAlpha).cgColor
-            }
+            let monoAlpha: CGFloat = isOffline ? 0.36 : 0.92
+            let arrowColor = NSColor.black.withAlphaComponent(monoAlpha).cgColor
+            drawArrow(style: arrowStyle, isUp: true, center: CGPoint(x: metrics.arrowCenterX, y: metrics.topCenterY), color: arrowColor, in: ctx)
+            drawArrow(style: arrowStyle, isUp: false, center: CGPoint(x: metrics.arrowCenterX, y: metrics.bottomCenterY), color: arrowColor, in: ctx)
 
             if isOffline {
-                drawArrow(style: arrowStyle, isUp: true, center: CGPoint(x: arrowCenterX, y: topCenterY), color: upArrowColor, in: ctx)
-                drawArrow(style: arrowStyle, isUp: false, center: CGPoint(x: arrowCenterX, y: bottomCenterY), color: downArrowColor, in: ctx)
-
                 let dashWidth: CGFloat = (displayStyle == .standard) ? 12.0 : 10.0
-                let contentMidX = (valueX + 2.0 + width - 3.0) * 0.5
+                let contentMidX = (metrics.valueX + 2.0 + metrics.width - 3.0) * 0.5
                 let dashStartX = round((contentMidX - dashWidth * 0.5) * 2.0) * 0.5
                 let dashEndX = dashStartX + dashWidth
-                let dashColor = inkBase.withAlphaComponent(0.42).cgColor
-                drawOfflineDash(centerY: topCenterY, startX: dashStartX, endX: dashEndX, color: dashColor, in: ctx)
-                drawOfflineDash(centerY: bottomCenterY, startX: dashStartX, endX: dashEndX, color: dashColor, in: ctx)
+                let dashColor = NSColor.black.withAlphaComponent(0.42).cgColor
+                drawOfflineDash(centerY: metrics.topCenterY, startX: dashStartX, endX: dashEndX, color: dashColor, in: ctx)
+                drawOfflineDash(centerY: metrics.bottomCenterY, startX: dashStartX, endX: dashEndX, color: dashColor, in: ctx)
                 return true
             }
 
-            drawArrow(style: arrowStyle, isUp: true, center: CGPoint(x: arrowCenterX, y: topCenterY), color: upArrowColor, in: ctx)
-            drawArrow(style: arrowStyle, isUp: false, center: CGPoint(x: arrowCenterX, y: bottomCenterY), color: downArrowColor, in: ctx)
-
-            let valueColor = coloredIcons
-                ? inkBase.withAlphaComponent(isDark ? 0.96 : 0.90)
-                : NSColor.black
-            let unitColor = coloredIcons
-                ? inkBase.withAlphaComponent(isDark ? 0.72 : 0.68)
-                : NSColor.black.withAlphaComponent(0.72)
+            let valueColor = NSColor.black
+            let unitColor = NSColor.black.withAlphaComponent(0.72)
 
             drawSpeedRow(
                 uploadText,
-                rowCenterY: topCenterY,
-                valueRectX: valueX,
-                valueWidth: valueWidth,
-                unitRectX: unitX,
-                unitWidth: unitWidth,
+                rowCenterY: metrics.topCenterY,
+                valueRectX: metrics.valueX,
+                valueWidth: metrics.valueWidth,
+                unitRectX: metrics.unitX,
+                unitWidth: metrics.unitWidth,
                 valueColor: valueColor,
                 unitColor: unitColor
             )
 
             drawSpeedRow(
                 downloadText,
-                rowCenterY: bottomCenterY,
-                valueRectX: valueX,
-                valueWidth: valueWidth,
-                unitRectX: unitX,
-                unitWidth: unitWidth,
+                rowCenterY: metrics.bottomCenterY,
+                valueRectX: metrics.valueX,
+                valueWidth: metrics.valueWidth,
+                unitRectX: metrics.unitX,
+                unitWidth: metrics.unitWidth,
                 valueColor: valueColor,
                 unitColor: unitColor
             )
 
             return true
         }
-        image.isTemplate = !coloredIcons
+        image.isTemplate = true
         return image
     }
 }
