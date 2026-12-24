@@ -1,0 +1,507 @@
+import Foundation
+import Cocoa
+
+private var passedCount = 0
+private var failedMessages: [String] = []
+
+private func expect(
+    _ condition: @autoclosure () -> Bool,
+    _ message: String,
+    file: StaticString = #fileID,
+    line: UInt = #line
+) {
+    if condition() {
+        passedCount += 1
+    } else {
+        failedMessages.append("[\(file):\(line)] \(message)")
+    }
+}
+
+private func expectEqual<T: Equatable>(
+    _ actual: T,
+    _ expected: T,
+    _ message: String = "",
+    file: StaticString = #fileID,
+    line: UInt = #line
+) {
+    if actual == expected {
+        passedCount += 1
+    } else {
+        let prefix = message.isEmpty ? "" : "\(message): "
+        failedMessages.append("[\(file):\(line)] \(prefix)expected \(expected), got \(actual)")
+    }
+}
+
+private func expectNear(
+    _ actual: Double,
+    _ expected: Double,
+    tolerance: Double = 1e-6,
+    _ message: String = "",
+    file: StaticString = #fileID,
+    line: UInt = #line
+) {
+    if abs(actual - expected) <= tolerance {
+        passedCount += 1
+    } else {
+        let prefix = message.isEmpty ? "" : "\(message): "
+        failedMessages.append("[\(file):\(line)] \(prefix)expected \(expected) (±\(tolerance)), got \(actual)")
+    }
+}
+
+private func pumpMainRunLoop(until condition: () -> Bool, timeout: TimeInterval = 2.0) {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+}
+
+// MARK: - Test Suites
+
+private func testSpeedFormatter() {
+    // Noise floor boundary (1024 B/s)
+    expectEqual(SpeedFormatter.formatRate(0, mode: .bytes, displayStyle: .standard), "0 KB/s")
+    expectEqual(SpeedFormatter.formatRate(1023, mode: .bytes, displayStyle: .standard), "0 KB/s")
+    expectEqual(SpeedFormatter.formatRate(1023, mode: .bits, displayStyle: .standard), "0 Kbps")
+    expectEqual(SpeedFormatter.formatRate(1023, mode: .bytes, displayStyle: .compact), "0 K")
+    expectEqual(SpeedFormatter.formatRate(1023, mode: .bits, displayStyle: .compact), "0 K")
+
+    expectEqual(SpeedFormatter.formatRate(1024, mode: .bytes, displayStyle: .standard), "1.0 KB/s")
+    expectEqual(SpeedFormatter.formatRate(1024, mode: .bits, displayStyle: .standard), "8.2 Kbps")
+    expectEqual(SpeedFormatter.formatRate(1024, mode: .bytes, displayStyle: .compact), "1.0 K")
+    expectEqual(SpeedFormatter.formatRate(1024, mode: .bits, displayStyle: .compact), "8.2 K")
+
+    // Standard vs Compact rollover boundaries
+    expectEqual(SpeedFormatter.formatRate(1023.0 * 1024.0, mode: .bytes, displayStyle: .standard), "1023 KB/s")
+    expectEqual(SpeedFormatter.formatRate(1023.0 * 1024.0, mode: .bytes, displayStyle: .compact), "1.00 M")
+    expectEqual(SpeedFormatter.formatRate(1024.0 * 1024.0, mode: .bytes, displayStyle: .standard), "1.00 MB/s")
+
+    // High-speed conversion consistency
+    expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bytes, displayStyle: .standard), "119 MB/s")
+    expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bits, displayStyle: .standard), "1.00 Gbps")
+    expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bytes, displayStyle: .compact), "119 M")
+    expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bits, displayStyle: .compact), "1.00 G")
+}
+
+private func testSpeedHistoryBuffer() {
+    var buffer = SpeedHistoryBuffer(capacity: 60)
+    let initial = buffer.chronologicalPoints()
+    expectEqual(initial.count, 60)
+    expect(initial.allSatisfy { !$0.isRecorded }, "initial points should be unrecorded")
+
+    // Partial fill should be right-aligned with unrecorded left padding
+    buffer.append(upload: -50, download: 2048, timestamp: 10)
+    let afterOne = buffer.chronologicalPoints()
+    expect(afterOne.prefix(59).allSatisfy { !$0.isRecorded }, "left padding should remain unrecorded")
+    expectEqual(afterOne[59].isRecorded, true)
+    expectEqual(afterOne[59].uploadBytesPerSec, 0, "negative upload should clamp to 0")
+    expectEqual(afterOne[59].downloadBytesPerSec, 2048)
+
+    // Overflow ring buffer with 125 total appends -> retains 66..125 in chronological order
+    buffer.clear()
+    for i in 1...125 {
+        buffer.append(upload: Double(i * 10), download: Double(i * 100), timestamp: Double(i))
+    }
+    let full = buffer.chronologicalPoints()
+    expectEqual(full.count, 60)
+    expect(full.allSatisfy { $0.isRecorded }, "full buffer should have 60 recorded points")
+    expectEqual(full.first?.timestamp, 66)
+    expectEqual(full.first?.downloadBytesPerSec, 6600)
+    expectEqual(full.last?.timestamp, 125)
+    expectEqual(full.last?.downloadBytesPerSec, 12500)
+
+    // Clear resets everything
+    buffer.clear()
+    let cleared = buffer.chronologicalPoints()
+    expect(cleared.allSatisfy { !$0.isRecorded && $0.uploadBytesPerSec == 0 && $0.downloadBytesPerSec == 0 }, "clear should zero all slots")
+}
+
+private func testWaveSparklineScale() {
+    let anchors: [(kbPerSec: Double, expectedPt: Double)] = [
+        (1, 0.45),
+        (10, 1.50),
+        (20, 2.75),
+        (50, 5.76),
+        (100, 8.32),
+        (500, 14.08),
+        (1024, 19.20),
+        (5120, 28.80),
+        (10240, 35.20),
+        (20480, 42.24),
+        (51200, 51.84),
+        (102400, 60.0)
+    ]
+
+    for (kb, expectedPt) in anchors {
+        expectNear(
+            WaveSparklineScale.heightPt(forBytesPerSec: kb * 1024.0),
+            expectedPt,
+            tolerance: 1e-6,
+            "anchor \(kb) KB/s"
+        )
+    }
+
+    // Invalid and sub-noise-floor inputs return 0
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: 0), 0)
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: 1023.9), 0)
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: -100), 0)
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: .nan), 0)
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: .infinity), 0)
+
+    // Strict monotonicity from 1 KB/s up to 1 GB/s and asymptotic ceiling <= 64 pt
+    var prevHeight = 0.0
+    var speedKB = 1.0
+    while speedKB <= 1_048_576.0 {
+        let h = WaveSparklineScale.heightPt(forBytesPerSec: speedKB * 1024.0)
+        expect(h >= prevHeight, "scale must be monotonic at \(speedKB) KB/s")
+        expect(h <= WaveSparklineScale.referencePlotHeight, "height must stay within plot ceiling")
+        prevHeight = h
+        speedKB *= 1.35
+    }
+
+    // Bilateral smoothing must strictly lock true zeros even between high peaks
+    let rawHeights = [40.0, 42.0, 0.0, 45.0, 44.0]
+    let smoothed = WaveSparklineScale.bilateralSmoothHeightsPt(rawHeights)
+    expectEqual(smoothed.count, rawHeights.count)
+    expectEqual(smoothed[2], 0.0, "true zero between peaks must stay strictly zero")
+    expect(smoothed[0] > 0 && smoothed[4] > 0, "active peaks should stay positive")
+}
+
+private func testNetworkMonitorSampling() {
+    let monitor = NetworkMonitor()
+    let wifi = PhysicalInterfaceInfo(bsdName: "en0", displayName: "Wi-Fi", isWiFi: true)
+    let ethernet = PhysicalInterfaceInfo(bsdName: "en5", displayName: "USB Ethernet", isWiFi: false)
+    monitor.configureInterfacesForTesting(
+        [wifi, ethernet],
+        connected: ["en0", "en5"],
+        ipv4: ["en0": "192.168.1.10", "en5": "192.168.1.20"]
+    )
+
+    let t0 = ContinuousClock().now
+
+    // 1. Kernel read failure before baseline -> readFailed
+    let preFail = monitor.evaluateSample(currentCounters: nil, at: t0, expectedInterval: 1.0)
+    expectEqual(preFail, .readFailed, "nil counters should return readFailed")
+
+    // 2. First valid snapshot establishes baseline without producing a synthetic 0 speed sample
+    let baseResult = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 1_000, outBytes: 500),
+            "en5": .init(inBytes: 2_000, outBytes: 1_000)
+        ],
+        at: t0,
+        expectedInterval: 1.0
+    )
+    if case .baselineEstablished(let info) = baseResult {
+        expectEqual(info.isOffline, false)
+        expectEqual(info.bsdName, "en0")
+    } else {
+        expect(false, "expected baselineEstablished, got \(baseResult)")
+    }
+
+    // 3. Normal 1s tick computes exact combined delta and picks dominant physical interface
+    let t1 = t0.advanced(by: .seconds(1))
+    let sample1 = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 11_000, outBytes: 2_500),   // +10_000 in, +2_000 out
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)    // +50_000 in, +5_000 out (dominant)
+        ],
+        at: t1,
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = sample1 {
+        expectNear(s.downloadBytesPerSec, 60_000, tolerance: 1e-3, "combined download")
+        expectNear(s.uploadBytesPerSec, 7_000, tolerance: 1e-3, "combined upload")
+        expectEqual(s.networkInfo.bsdName, "en5", "dominant interface should become en5")
+        expectEqual(s.networkInfo.localIPv4, "192.168.1.20")
+    } else {
+        expect(false, "expected valid sample, got \(sample1)")
+    }
+
+    // 4. Abnormally short dt (<= 0.05s) returns intervalTooShort and preserves baseline
+    let tShort = t1.advanced(by: .milliseconds(30))
+    let shortResult = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 12_000, outBytes: 2_500),
+            "en5": .init(inBytes: 53_000, outBytes: 6_000)
+        ],
+        at: tShort,
+        expectedInterval: 1.0
+    )
+    expectEqual(shortResult, .intervalTooShort, "30ms tick should return intervalTooShort")
+
+    // Next normal tick at t1 + 1s should still measure from t1 accurately
+    let t2 = t1.advanced(by: .seconds(1))
+    let sampleAfterShort = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 21_000, outBytes: 2_500),   // +10_000 from t1
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)    // +0 from t1
+        ],
+        at: t2,
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = sampleAfterShort {
+        expectNear(s.downloadBytesPerSec, 10_000, tolerance: 1e-3, "baseline preserved across short tick")
+        expectEqual(s.networkInfo.bsdName, "en0")
+    } else {
+        expect(false, "expected sample after short tick, got \(sampleAfterShort)")
+    }
+
+    // 5. Transient kernel read failure preserves baseline for recovery
+    let fail1 = monitor.evaluateSample(currentCounters: nil, at: t2.advanced(by: .seconds(1)), expectedInterval: 1.0)
+    expectEqual(fail1, .readFailed)
+    let t4 = t2.advanced(by: .seconds(2))
+    let recovery = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 41_000, outBytes: 6_500),   // +20_000 in, +4_000 out over 2s
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)
+        ],
+        at: t4,
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = recovery {
+        expectNear(s.downloadBytesPerSec, 10_000, tolerance: 1e-3, "recovered download rate over 2s")
+        expectNear(s.uploadBytesPerSec, 2_000, tolerance: 1e-3, "recovered upload rate over 2s")
+    } else {
+        expect(false, "expected sample after transient failure, got \(recovery)")
+    }
+
+    // 6. Severe time gap (dt > maxValidDt) returns timeGapExceeded and re-anchors baseline
+    let tGap = t4.advanced(by: .seconds(20))
+    let gapResult = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 500_000, outBytes: 100_000),
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)
+        ],
+        at: tGap,
+        expectedInterval: 1.0
+    )
+    if case .timeGapExceeded = gapResult {
+        passedCount += 1
+    } else {
+        expect(false, "expected timeGapExceeded, got \(gapResult)")
+    }
+
+    // Next 1s tick after gap uses the new anchor and does not produce a spike
+    let tAfterGap = tGap.advanced(by: .seconds(1))
+    let sampleAfterGap = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 504_000, outBytes: 101_000),
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)
+        ],
+        at: tAfterGap,
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = sampleAfterGap {
+        expectNear(s.downloadBytesPerSec, 4_000, tolerance: 1e-3, "post-gap download")
+        expectNear(s.uploadBytesPerSec, 1_000, tolerance: 1e-3, "post-gap upload")
+    } else {
+        expect(false, "expected valid sample after gap, got \(sampleAfterGap)")
+    }
+
+    // 7. Counter decrease (driver reset / wrap) clamps cleanly to 0 without underflow
+    let tReset = tAfterGap.advanced(by: .seconds(1))
+    let counterResetSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 100, outBytes: 50),
+            "en5": .init(inBytes: 52_000, outBytes: 6_000)
+        ],
+        at: tReset,
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = counterResetSample {
+        expectEqual(s.downloadBytesPerSec, 0)
+        expectEqual(s.uploadBytesPerSec, 0)
+    } else {
+        expect(false, "expected 0 sample on counter decrease, got \(counterResetSample)")
+    }
+
+    // 8. Manual interface filter isolates single interface
+    let tFilter = tReset.advanced(by: .seconds(1))
+    let filteredSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 90_100, outBytes: 50),
+            "en5": .init(inBytes: 60_000, outBytes: 8_000)
+        ],
+        at: tFilter,
+        expectedInterval: 1.0,
+        onlyInterfaceBSDName: "en5"
+    )
+    if case .sample(let s) = filteredSample {
+        expectNear(s.downloadBytesPerSec, 8_000, tolerance: 1e-3, "manual en5 download")
+        expectNear(s.uploadBytesPerSec, 2_000, tolerance: 1e-3, "manual en5 upload")
+        expectEqual(s.networkInfo.bsdName, "en5")
+    } else {
+        expect(false, "expected filtered sample, got \(filteredSample)")
+    }
+
+    // 9. Explicit resetBaseline forces next snapshot to baselineEstablished
+    monitor.resetBaseline()
+    let postReset = monitor.evaluateSample(
+        currentCounters: ["en0": .init(inBytes: 95_000, outBytes: 100)],
+        at: tFilter.advanced(by: .seconds(1)),
+        expectedInterval: 1.0
+    )
+    if case .baselineEstablished = postReset {
+        passedCount += 1
+    } else {
+        expect(false, "expected baselineEstablished after resetBaseline, got \(postReset)")
+    }
+}
+
+private func testUpdateCheckerVersionsAndParsing() {
+    expectEqual(UpdateChecker.normalizeVersion("v2.3.1"), "2.3.1")
+    expectEqual(UpdateChecker.normalizeVersion(" V2.4.0 "), "2.4.0")
+    expectEqual(UpdateChecker.compareVersions("2.3.1", "2.3.1"), 0)
+    expectEqual(UpdateChecker.compareVersions("2.3.2", "2.3.1"), 1)
+    expectEqual(UpdateChecker.compareVersions("2.3.1", "2.3.2"), -1)
+    expectEqual(UpdateChecker.compareVersions("2.10.0", "2.3.9"), 1)
+    expectEqual(UpdateChecker.compareVersions("2.3", "2.3.0"), 0)
+    expectEqual(UpdateChecker.compareVersions("", "2.3.1"), nil)
+    expectEqual(UpdateChecker.compareVersions("abc", "2.3.1"), nil)
+    expectEqual(UpdateChecker.compareVersions("2..1", "2.3.1"), nil)
+    expectEqual(UpdateChecker.compareVersions("-1.0.0", "2.3.1"), nil)
+
+    let newer = UpdateChecker.parseRedirectLocation(
+        "https://github.com/yuanzhizhuu/wave/releases/tag/v2.4.0",
+        currentVersion: "2.3.1"
+    )
+    if case .updateAvailable(let release) = newer {
+        expectEqual(release.version, "2.4.0")
+        expectEqual(release.tagName, "v2.4.0")
+        expectEqual(release.releaseURL.absoluteString, "https://github.com/yuanzhizhuu/wave/releases/tag/v2.4.0")
+    } else {
+        expect(false, "expected updateAvailable from redirect")
+    }
+
+    let same = UpdateChecker.parseRedirectLocation(
+        "https://github.com/yuanzhizhuu/wave/releases/tag/v2.3.1",
+        currentVersion: "2.3.1"
+    )
+    if case .upToDate(let current) = same {
+        expectEqual(current, "2.3.1")
+    } else {
+        expect(false, "expected upToDate from redirect")
+    }
+
+    let badHost = UpdateChecker.parseRedirectLocation(
+        "https://evil.example.com/yuanzhizhuu/wave/releases/tag/v9.0.0",
+        currentVersion: "2.3.1"
+    )
+    if case .updateAvailable(let release) = badHost {
+        expectEqual(release.releaseURL, UpdateChecker.releasesPageURL, "untrusted host must fall back to releasesPageURL")
+    } else {
+        expect(false, "expected fallback safeURL on untrusted host")
+    }
+}
+
+private func testUpdateCheckerStateCallbacks() {
+    let suiteName = "com.wave.tests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        expect(false, "failed to create isolated UserDefaults suite")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    // 1. Automatic check -> upToDate notifies state change [true, false] without invoking onUpdateFound
+    var stateLog: [Bool] = []
+    var scheduledDelay: TimeInterval?
+    var autoFoundCount = 0
+    var pendingReply: ((UpdateCheckResult) -> Void)?
+
+    let checker1 = UpdateChecker(defaults: defaults) { _, reply in
+        pendingReply = reply
+    }
+    checker1.onScheduleNextCheck = { scheduledDelay = $0 }
+    checker1.onCheckingStateChanged = { stateLog.append($0) }
+
+    checker1.checkAutomatically(force: true) { _ in
+        autoFoundCount += 1
+    }
+    pumpMainRunLoop(until: { pendingReply != nil })
+    expectEqual(checker1.isChecking, true)
+    expectEqual(stateLog, [true])
+
+    pendingReply?(.upToDate(currentVersion: "2.3.1"))
+    pumpMainRunLoop(until: { !checker1.isChecking })
+    expectEqual(stateLog, [true, false], "automatic upToDate must notify checking finished")
+    expectEqual(autoFoundCount, 0)
+    expectEqual(checker1.availableRelease, nil)
+    expectEqual(scheduledDelay, UpdateChecker.automaticCheckInterval)
+
+    // 2. Automatic check -> failed notifies state change [true, false] and schedules retry delay
+    stateLog.removeAll()
+    scheduledDelay = nil
+    pendingReply = nil
+    checker1.checkAutomatically(force: true) { _ in
+        autoFoundCount += 1
+    }
+    pumpMainRunLoop(until: { pendingReply != nil })
+    pendingReply?(.failed("offline"))
+    pumpMainRunLoop(until: { !checker1.isChecking })
+    expectEqual(stateLog, [true, false], "automatic failure must notify checking finished")
+    expectEqual(autoFoundCount, 0)
+    expectEqual(scheduledDelay, UpdateChecker.failureRetryInterval)
+
+    // 3. Automatic check -> updateAvailable updates availableRelease BEFORE firing onCheckingStateChanged(false),
+    //    and coalesced manual check receives the same result cleanly
+    let expectedRelease = ReleaseInfo(
+        version: "2.4.0",
+        tagName: "v2.4.0",
+        releaseURL: UpdateChecker.releasesPageURL,
+        notes: "Test release"
+    )
+    var seenAvailableAtFinish: ReleaseInfo?
+    var manualGotRelease: ReleaseInfo?
+    var autoGotRelease: ReleaseInfo?
+    stateLog.removeAll()
+    pendingReply = nil
+
+    checker1.onCheckingStateChanged = { isChecking in
+        stateLog.append(isChecking)
+        if !isChecking {
+            seenAvailableAtFinish = checker1.availableRelease
+        }
+    }
+    checker1.checkAutomatically(force: true) { release in
+        autoGotRelease = release
+    }
+    pumpMainRunLoop(until: { pendingReply != nil })
+
+    // Coalesce a manual check onto the in-flight automatic check
+    checker1.checkManually { result in
+        if case .updateAvailable(let release) = result {
+            manualGotRelease = release
+        }
+    }
+    expectEqual(stateLog, [true], "coalesced check must not re-fire start")
+
+    pendingReply?(.updateAvailable(expectedRelease))
+    pumpMainRunLoop(until: { !checker1.isChecking && manualGotRelease != nil && autoGotRelease != nil })
+    expectEqual(stateLog, [true, false])
+    expectEqual(seenAvailableAtFinish, expectedRelease, "availableRelease must be updated before finish callback")
+    expectEqual(autoGotRelease, expectedRelease)
+    expectEqual(manualGotRelease, expectedRelease)
+}
+
+@main
+struct RegressionTests {
+    static func main() {
+        testSpeedFormatter()
+        testSpeedHistoryBuffer()
+        testWaveSparklineScale()
+        testNetworkMonitorSampling()
+        testUpdateCheckerVersionsAndParsing()
+        testUpdateCheckerStateCallbacks()
+
+        if failedMessages.isEmpty {
+            print("Wave regression tests passed (\(passedCount) assertions).")
+            exit(0)
+        } else {
+            fputs("Wave regression tests FAILED (\(failedMessages.count) failure(s), \(passedCount) passed):\n", stderr)
+            for msg in failedMessages {
+                fputs("  - \(msg)\n", stderr)
+            }
+            exit(1)
+        }
+    }
+}

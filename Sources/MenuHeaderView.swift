@@ -1467,6 +1467,7 @@ private final class NetworkIdentityRowView: NSView {
     private let copyIconView = CopyMorphIconView(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
     private var isHovered = false
     private var copiedResetWorkItem: DispatchWorkItem?
+    private var copiedResetGeneration: UInt64 = 0
 
     private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .medium)
 
@@ -1500,13 +1501,23 @@ private final class NetworkIdentityRowView: NSView {
         copyIconView.isHidden = !canCopyIP
     }
 
+    private func cancelCopiedFeedback(animated: Bool) {
+        copiedResetGeneration &+= 1
+        copiedResetWorkItem?.cancel()
+        copiedResetWorkItem = nil
+        copyIconView.setChecked(false, animated: animated)
+    }
+
     func update(networkInfo: ActiveNetworkInfo) {
         if self.networkInfo != networkInfo {
+            let previousIP = self.networkInfo.localIPv4
             self.networkInfo = networkInfo
             if !canCopyIP {
                 isHovered = false
                 copyIconView.setHovered(false)
-                copyIconView.setChecked(false, animated: false)
+                cancelCopiedFeedback(animated: false)
+            } else if previousIP != networkInfo.localIPv4 {
+                cancelCopiedFeedback(animated: false)
             }
             updateCopyIconVisibility()
             window?.invalidateCursorRects(for: self)
@@ -1515,11 +1526,9 @@ private final class NetworkIdentityRowView: NSView {
     }
 
     func resetTransientState() {
-        copiedResetWorkItem?.cancel()
-        copiedResetWorkItem = nil
         isHovered = false
         copyIconView.setHovered(false)
-        copyIconView.setChecked(false, animated: false)
+        cancelCopiedFeedback(animated: false)
         needsDisplay = true
     }
 
@@ -1568,13 +1577,20 @@ private final class NetworkIdentityRowView: NSView {
 
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(ip, forType: .string)
-
-        copyIconView.setChecked(true, animated: true)
+        guard pb.setString(ip, forType: .string) else {
+            cancelCopiedFeedback(animated: true)
+            return
+        }
 
         copiedResetWorkItem?.cancel()
+        copiedResetGeneration &+= 1
+        let generation = copiedResetGeneration
+        copyIconView.setChecked(true, animated: true)
+
         let work = DispatchWorkItem { [weak self] in
-            self?.copyIconView.setChecked(false, animated: true)
+            guard let self, self.copiedResetGeneration == generation else { return }
+            self.copiedResetWorkItem = nil
+            self.copyIconView.setChecked(false, animated: true)
         }
         copiedResetWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: work)

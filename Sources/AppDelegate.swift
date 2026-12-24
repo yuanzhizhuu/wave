@@ -152,6 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateChecker.onScheduleNextCheck = { [weak self] delay in
             self?.scheduleNextAutomaticUpdateCheck(after: delay)
         }
+        // Keep the open menu item synchronized whenever update checking starts or finishes.
+        updateChecker.onCheckingStateChanged = { [weak self] _ in
+            self?.refreshUpdateMenuItemOnMain()
+        }
         // Check once shortly after launch; completion automatically schedules the next 24h check (or 1h retry on failure).
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
             self?.triggerAutomaticUpdateCheck(force: true)
@@ -687,16 +691,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func pushMenuHeaderSnapshotIfOpenOnMonitorQueue() {
-        guard monitorConfig.isMenuOpen else { return }
-        let headerSnapshot = makeMenuHeaderSnapshotOnMonitorQueue()
-        let generation = monitorConfig.menuOpenGeneration
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation else { return }
-            self.menuHeaderView.update(snapshot: headerSnapshot)
-        }
-    }
-
     private func handleTopologyChangeOnMonitorQueue() {
         guard !monitorConfig.isPausedForSleep else { return }
         let info = monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
@@ -775,18 +769,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tickOnMonitorQueue() {
         guard !monitorConfig.isPausedForSleep else { return }
 
-        guard let sample = monitor.sample(
+        let sample: SpeedSample
+        switch monitor.sample(
             expectedInterval: monitorConfig.refreshInterval,
             onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName
-        ) else {
+        ) {
+        case .readFailed:
             consecutiveSampleFailures += 1
             if consecutiveSampleFailures == 3 {
                 monitor.resetBaseline()
+                speedHistory.clear()
                 resetDisplayedRatesOnMonitorQueue()
             }
             return
+
+        case .intervalTooShort:
+            consecutiveSampleFailures = 0
+            return
+
+        case .baselineEstablished(let networkInfo):
+            consecutiveSampleFailures = 0
+            resetDisplayedRatesOnMonitorQueue(networkInfo: networkInfo)
+            return
+
+        case .timeGapExceeded(let networkInfo):
+            consecutiveSampleFailures = 0
+            speedHistory.clear()
+            resetDisplayedRatesOnMonitorQueue(networkInfo: networkInfo)
+            return
+
+        case .sample(let validSample):
+            consecutiveSampleFailures = 0
+            sample = validSample
         }
-        consecutiveSampleFailures = 0
 
         lastNetworkInfo = sample.networkInfo
 
@@ -857,10 +872,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func resetDisplayedRatesOnMonitorQueue() {
+    private func resetDisplayedRatesOnMonitorQueue(networkInfo: ActiveNetworkInfo? = nil) {
         lastUploadRate = 0
         lastDownloadRate = 0
-        lastNetworkInfo = monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
+        lastNetworkInfo = networkInfo ?? monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
         let snapshot = makeRenderSnapshotOnMonitorQueue(
             uploadRate: 0,
             downloadRate: 0,
@@ -1060,8 +1075,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 expectedInterval: newInterval,
                 onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
             )
+            self.resetDisplayedRatesOnMonitorQueue()
             self.rescheduleTimerOnMonitorQueue()
-            self.pushMenuHeaderSnapshotIfOpenOnMonitorQueue()
         }
     }
 
@@ -1299,7 +1314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         updateChecker.checkManually { [weak self] result in
             guard let self else { return }
-            self.refreshUpdateMenuItemOnMain()
             switch result {
             case .updateAvailable(let release):
                 self.presentUpdateAvailableWindow(release)
@@ -1309,7 +1323,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.presentUpdateErrorWindow(message: message)
             }
         }
-        refreshUpdateMenuItemOnMain()
     }
 
     private func triggerAutomaticUpdateCheck(force: Bool) {
@@ -1317,7 +1330,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !self.monitorConfig.isPausedForSleep else { return }
             self.updateChecker.checkAutomatically(force: force) { [weak self] release in
                 guard let self else { return }
-                self.refreshUpdateMenuItemOnMain()
                 if self.updateChecker.shouldAutoPrompt(for: release) {
                     self.updateChecker.markAutoPrompted(version: release.version)
                     self.presentUpdateAvailableWindow(release, stealFocus: false)

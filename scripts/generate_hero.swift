@@ -417,8 +417,8 @@ func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: C
 }
 
 func renderHero(theme: HeroTheme, appVersion: String) {
-    let widthPt: CGFloat = 760
-    let heightPt: CGFloat = 400
+    let widthPt: CGFloat = 380
+    let heightPt: CGFloat = 344
     let scale: CGFloat = 2.0
     let pixelW = Int(widthPt * scale)
     let pixelH = Int(heightPt * scale)
@@ -462,13 +462,13 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 0.38, 0.74, 1.0]) {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: widthPt, y: heightPt), options: [])
         }
-        let bloom1 = [makeColor(0.12, 0.56, 0.88, 0.26), makeColor(0.12, 0.56, 0.88, 0.0)] as CFArray
+        let bloom1 = [makeColor(0.12, 0.56, 0.88, 0.24), makeColor(0.12, 0.56, 0.88, 0.0)] as CFArray
         if let g = CGGradient(colorsSpace: cs, colors: bloom1, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 540, y: 260), startRadius: 0, endCenter: CGPoint(x: 540, y: 260), endRadius: 320, options: [])
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 260, y: 220), startRadius: 0, endCenter: CGPoint(x: 260, y: 220), endRadius: 240, options: [])
         }
-        let bloom2 = [makeColor(0.28, 0.22, 0.78, 0.22), makeColor(0.28, 0.22, 0.78, 0.0)] as CFArray
+        let bloom2 = [makeColor(0.28, 0.22, 0.78, 0.18), makeColor(0.28, 0.22, 0.78, 0.0)] as CFArray
         if let g = CGGradient(colorsSpace: cs, colors: bloom2, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 160, y: 80), startRadius: 0, endCenter: CGPoint(x: 160, y: 80), endRadius: 280, options: [])
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 70, y: 65), startRadius: 0, endCenter: CGPoint(x: 70, y: 65), endRadius: 200, options: [])
         }
     } else {
         let bgColors = [
@@ -480,17 +480,17 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 0.40, 0.76, 1.0]) {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: widthPt, y: heightPt), options: [])
         }
-        let bloom1 = [makeColor(0.25, 0.66, 0.96, 0.22), makeColor(0.25, 0.66, 0.96, 0.0)] as CFArray
+        let bloom1 = [makeColor(0.25, 0.66, 0.96, 0.20), makeColor(0.25, 0.66, 0.96, 0.0)] as CFArray
         if let g = CGGradient(colorsSpace: cs, colors: bloom1, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 520, y: 250), startRadius: 0, endCenter: CGPoint(x: 520, y: 250), endRadius: 320, options: [])
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 255, y: 215), startRadius: 0, endCenter: CGPoint(x: 255, y: 215), endRadius: 240, options: [])
         }
-        let bloom2 = [makeColor(0.55, 0.50, 0.95, 0.18), makeColor(0.55, 0.50, 0.95, 0.0)] as CFArray
+        let bloom2 = [makeColor(0.55, 0.50, 0.95, 0.15), makeColor(0.55, 0.50, 0.95, 0.0)] as CFArray
         if let g = CGGradient(colorsSpace: cs, colors: bloom2, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 150, y: 70), startRadius: 0, endCenter: CGPoint(x: 150, y: 70), endRadius: 280, options: [])
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 65, y: 60), startRadius: 0, endCenter: CGPoint(x: 65, y: 60), endRadius: 200, options: [])
         }
     }
 
-    // 2. macOS Menu Bar
+    // 2. macOS Menu Bar (upper-right desktop framing, no truncated left Finder menus)
     let menuBarH: CGFloat = 32
     let menuBarY = heightPt - menuBarH
     ctx.setFillColor(theme.isDark ? makeColor(0.08, 0.10, 0.15, 0.74) : makeColor(1.0, 1.0, 1.0, 0.72))
@@ -499,23 +499,12 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: 0.75))
 
     let barInk: NSColor = theme.isDark ? .white : NSColor(calibratedWhite: 0.08, alpha: 1.0)
-    let barMuted: NSColor = theme.isDark ? NSColor(calibratedWhite: 1.0, alpha: 0.88) : NSColor(calibratedWhite: 0.12, alpha: 0.90)
-
-    drawSymbol("apple.logo", pointSize: 13.5, weight: .medium, color: barInk, centeredAt: CGPoint(x: 24, y: menuBarY + 16.5))
-    let leftMenus: [(String, Bool)] = [("Finder", true), ("File", false), ("Edit", false), ("View", false), ("Window", false)]
-    var lx: CGFloat = 46
-    for (title, bold) in leftMenus {
-        let f = NSFont.systemFont(ofSize: 13, weight: bold ? .semibold : .regular)
-        let attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: bold ? barInk : barMuted]
-        let sz = NSString(string: title).size(withAttributes: attrs)
-        NSString(string: title).draw(at: CGPoint(x: lx, y: menuBarY + (menuBarH - sz.height) / 2 + 0.5), withAttributes: attrs)
-        lx += sz.width + 18
-    }
+    let rightMargin: CGFloat = 26
 
     let timeStr = "Tue 09:41"
     let timeAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: barInk]
     let timeSize = NSString(string: timeStr).size(withAttributes: timeAttrs)
-    let timeX = widthPt - 18 - timeSize.width
+    let timeX = widthPt - rightMargin - timeSize.width
     NSString(string: timeStr).draw(at: CGPoint(x: timeX, y: menuBarY + (menuBarH - timeSize.height) / 2 + 0.5), withAttributes: timeAttrs)
 
     drawSymbol("switch.2", pointSize: 12.5, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 20, y: menuBarY + 16))
@@ -534,10 +523,10 @@ func renderHero(theme: HeroTheme, appVersion: String) {
 
     drawWaveWidget(origin: CGPoint(x: waveX, y: menuBarY + 5), uploadText: "1.24 MB/s", downloadText: "48.6 MB/s", tint: barInk)
 
-    // 3. Expanded Wave Native Dropdown Menu (Live Wave Header 256x122 + 3 clean rows)
+    // 3. Expanded Wave Native Dropdown Menu (Live Wave Header 256x122 + 3 calm rows, no submenu)
     let menuW: CGFloat = 256
     let menuH: CGFloat = 250
-    let menuX = min(pillX, widthPt - menuW - 18)
+    let menuX = min(pillX, widthPt - menuW - rightMargin)
     let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
     let menuPath = CGPath(roundedRect: menuRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
@@ -558,7 +547,6 @@ func renderHero(theme: HeroTheme, appVersion: String) {
 
     let primaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
     let secondaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.48) : NSColor(calibratedWhite: 0.10, alpha: 0.45)
-    let settingsPreviewText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.64) : NSColor(calibratedWhite: 0.10, alpha: 0.62)
     let chevronColor: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.65) : NSColor(calibratedWhite: 0.15, alpha: 0.65)
     let sepColor = theme.isDark ? makeColor(1, 1, 1, 0.12) : makeColor(0, 0, 0, 0.09)
     let menuFont = NSFont.systemFont(ofSize: 13, weight: .regular)
@@ -574,47 +562,19 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         yCenter: CGFloat,
         label: String,
         preview: String? = nil,
-        arrowPreview: Bool = false,
         chevron: Bool = false,
-        checked: Bool = false,
-        shortcut: String? = nil,
-        highlighted: Bool = false,
-        previewOverrideColor: NSColor? = nil
+        shortcut: String? = nil
     ) {
-        if highlighted {
-            let hlRect = CGRect(x: rectX + 6, y: yCenter - 13, width: rectW - 12, height: 26)
-            ctx.saveGState()
-            ctx.addPath(CGPath(roundedRect: hlRect, cornerWidth: 6, cornerHeight: 6, transform: nil))
-            ctx.setFillColor(makeColor(0.04, 0.52, 1.0, 0.94))
-            ctx.fillPath()
-            ctx.restoreGState()
-        }
-
-        let lblColor: NSColor = highlighted ? .white : primaryText
-        let prvColor: NSColor = highlighted ? NSColor(calibratedWhite: 1.0, alpha: 0.78) : (previewOverrideColor ?? secondaryText)
-        let chvColor: NSColor = highlighted ? .white : chevronColor
-
-        if checked {
-            drawSymbol("checkmark", pointSize: 10.5, weight: .semibold, color: lblColor, centeredAt: CGPoint(x: rectX + 18, y: yCenter))
-        }
-
-        let attr = NSMutableAttributedString(string: label, attributes: [.font: menuFont, .foregroundColor: lblColor])
+        let attr = NSMutableAttributedString(string: label, attributes: [.font: menuFont, .foregroundColor: primaryText])
         if let preview {
-            attr.append(NSAttributedString(string: "  \(preview)", attributes: [.font: previewFont, .foregroundColor: prvColor]))
+            attr.append(NSAttributedString(string: "  \(preview)", attributes: [.font: previewFont, .foregroundColor: secondaryText]))
         }
         let sz = attr.size()
         let textX = rectX + textInset
         attr.draw(at: CGPoint(x: textX, y: yCenter - sz.height / 2 + 0.5))
 
-        if arrowPreview {
-            let base = textX + sz.width + 10
-            let color = prvColor.cgColor
-            drawClassicVectorArrow(isUp: true, center: CGPoint(x: base, y: yCenter), color: color, scale: 1.12, in: ctx)
-            drawClassicVectorArrow(isUp: false, center: CGPoint(x: base + 9, y: yCenter), color: color, scale: 1.12, in: ctx)
-        }
-
         if chevron {
-            drawSymbol("chevron.right", pointSize: 10, weight: .semibold, color: chvColor, centeredAt: CGPoint(x: rectX + rectW - 18, y: yCenter))
+            drawSymbol("chevron.right", pointSize: 10, weight: .semibold, color: chevronColor, centeredAt: CGPoint(x: rectX + rectW - 18, y: yCenter))
         }
         if let shortcut {
             let sAttrs: [NSAttributedString.Key: Any] = [.font: menuFont, .foregroundColor: secondaryText]
@@ -628,8 +588,7 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
 
     rowY -= 20
-    let settingsRowY = rowY
-    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Settings", chevron: true, highlighted: true)
+    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Settings", chevron: true)
 
     rowY -= 27
     drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Check for Updates", preview: "v\(appVersion)")
@@ -640,47 +599,6 @@ func renderHero(theme: HeroTheme, appVersion: String) {
 
     rowY -= 19
     drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
-
-    // 4. Expanded Settings Submenu (expandable options above single divider, toggle below)
-    let subW: CGFloat = 204
-    let subH: CGFloat = 183
-    let subFirstRowInset: CGFloat = 21
-    let subX = menuX - subW - 4
-    let subY = settingsRowY + subFirstRowInset - subH
-    let subRect = CGRect(x: subX, y: subY, width: subW, height: subH)
-    let subPath = CGPath(roundedRect: subRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: makeColor(0, 0, 0, theme.isDark ? 0.50 : 0.16))
-    ctx.addPath(subPath)
-    ctx.setFillColor(theme.isDark ? makeColor(0.13, 0.16, 0.22, 0.92) : makeColor(0.98, 0.99, 1.0, 0.90))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(subPath)
-    ctx.setStrokeColor(theme.isDark ? makeColor(1, 1, 1, 0.16) : makeColor(0, 0, 0, 0.10))
-    ctx.setLineWidth(0.9)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    var subRowY = settingsRowY
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Display", preview: "Standard", chevron: true, previewOverrideColor: settingsPreviewText)
-    subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Arrows", arrowPreview: true, chevron: true, previewOverrideColor: settingsPreviewText)
-    subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Unit", preview: "KB/s", chevron: true, previewOverrideColor: settingsPreviewText)
-    subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Refresh", preview: "1s", chevron: true, previewOverrideColor: settingsPreviewText)
-    subRowY -= 26
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Interface", preview: "Auto", chevron: true, previewOverrideColor: settingsPreviewText)
-
-    subRowY -= 18
-    ctx.setFillColor(sepColor)
-    ctx.fill(CGRect(x: subX + 14, y: subRowY, width: subW - 28, height: 0.75))
-
-    subRowY -= 19
-    drawRow(in: subX, width: subW, textInset: 30, yCenter: subRowY, label: "Open at Login", checked: true)
 
     ctx.restoreGState() // End outer clip
 

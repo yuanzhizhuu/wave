@@ -1,88 +1,49 @@
 <div align="center">
 
-<img src="assets/icon.png" width="88" height="88" alt="Wave" />
+<img src="assets/icon.png" width="72" height="72" alt="Wave" />
 
 # Wave
 
-A minimal macOS menu bar network speed monitor.
+Network speed in your Mac’s menu bar.
 
-[Download](https://github.com/yuanzhizhuu/wave/releases/latest) · **English** · [简体中文](README_ZH.md)
-
-<br />
+[Download](https://github.com/yuanzhizhuu/wave/releases/latest) · [简体中文](README_ZH.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.png" />
-  <img alt="Wave preview" src="assets/hero-light.png" width="800" />
+  <img src="assets/hero-light.png" width="380" alt="Wave in the macOS menu bar with upload and download speeds, a graph of recent activity, and a local IP address" />
 </picture>
 
 </div>
 
----
+Wave shows your upload and download speeds in the menu bar. Click to see recent activity or copy your local IPv4 address.
 
-## What it does
-
-- Two-line `↑` / `↓` menu bar readout in Standard (`62pt`, `KB/s` / `Kbps`) or Compact (`42pt`, `K`) style, plus a minimal Wave dual-wave icon mode (`22pt`), monospaced digits, quiet offline indicator (`—`), and native monochrome template rendering that adapts automatically to light and dark menu bars.
-- Reads physical network interfaces only — stays accurate with VPN, proxy, TUN, and split-tunnel setups (Clash, Surge, Sing-box, WireGuard, Tailscale, etc.) without double-counting.
-- Pure Swift / AppKit with no third-party dependencies, no popovers, no history database, and no disk writes.
-- Skips redraws when unchanged; pauses and resets to zero while the display sleeps.
-- Native menu with a borderless live Wave header (color-coded real-time `↑` / `↓` rates, 60-sample in-memory dual-wave sparkline drawn only while open with interactive point-by-point hover scrubbing, and click-to-copy physical LAN IP), plus all preferences tucked cleanly under a single Settings submenu (Display, Arrows — hidden in Wave mode while keeping your last choice — Unit, Refresh, Interface, and Open at Login) alongside GitHub Releases update check.
-- Follows system language (English and Simplified Chinese).
-
-## Requirements
-
-- macOS 13.0 or later
-- Apple Silicon (`arm64`)
+It reads physical network interfaces to avoid counting VPN traffic twice. Speed history stays in memory.
 
 ## Install
 
-Download `Wave.dmg` from [Releases](https://github.com/yuanzhizhuu/wave/releases/latest) and drag `Wave.app` to `Applications`.
+Requires macOS 13 or later and a Mac with Apple silicon.
 
-> **Ad-hoc signed**: If macOS blocks the first launch, allow it in **System Settings → Privacy & Security**, or run:
-> ```bash
-> xattr -cr /Applications/Wave.app
-> ```
+Download [Wave.dmg](https://github.com/yuanzhizhuu/wave/releases/latest) and drag Wave to Applications.
 
-### Build from source
+Wave is ad-hoc signed. If macOS blocks the first launch, you can allow it in System Settings → Privacy & Security.
 
-Requires macOS Command Line Tools (`swiftc`, `codesign`, `hdiutil`).
+## Build
 
-```bash
-./scripts/build.sh      # dist/Wave.app
-./scripts/build_dmg.sh  # dist/Wave.dmg
+```sh
+./scripts/build.sh
 ```
 
 <details>
-<summary>Technical details</summary>
+<summary>Development</summary>
 
-- **Counters**: 64-bit kernel counters via `sysctl` (`NET_RT_IFLIST2` / `if_data64`) with a reusable buffer; excludes virtual interfaces (`utun*`, `lo*`, `bridge*`, `awdl*`) and filters sub-1 KB/s background chatter.
-- **Scheduling**: Serial `.utility` QoS `DispatchQueue`, `DispatchSourceTimer` with coalescing leeway, event-driven `NWPathMonitor` + `SCDynamicStore` interface/IP notifications, and `NSWorkspace` sleep/wake notifications.
-- **Launch at Login**: `SMAppService.mainApp`.
+Wave uses Swift and AppKit, with no third-party dependencies. Command Line Tools with the macOS 27 SDK or later is recommended for source builds (`swiftc`, `codesign`, `diskutil` / `hdiutil`).
 
-```text
-wave/
-├── Sources/
-│   ├── main.swift
-│   ├── AppDelegate.swift
-│   ├── NetworkMonitor.swift
-│   ├── SpeedFormatter.swift
-│   ├── SettingsStore.swift
-│   ├── StatusBarRenderer.swift
-│   ├── MenuHeaderView.swift
-│   ├── UpdateChecker.swift
-│   └── UpdateWindowController.swift
-├── Resources/
-│   ├── Info.plist
-│   ├── en.lproj/Localizable.strings
-│   └── zh-Hans.lproj/Localizable.strings
-├── scripts/
-│   ├── build.sh
-│   ├── build_dmg.sh
-│   ├── generate_icon.swift
-│   ├── generate_hero.swift
-│   └── generate_social_preview.swift
-└── LICENSE
+```sh
+./scripts/test.sh       # Run regression tests
+./scripts/build_dmg.sh  # Rebuild the app and create the DMG
 ```
+
+Wave checks GitHub Releases for updates shortly after launch and periodically thereafter. Preferences and update state are stored in `UserDefaults`.
 
 </details>
 

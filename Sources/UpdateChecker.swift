@@ -40,6 +40,9 @@ final class UpdateChecker {
     /// Invoked on the main thread whenever the next automatic check timer should be rescheduled.
     var onScheduleNextCheck: ((TimeInterval) -> Void)?
 
+    /// Invoked on the main thread whenever checking state or cached release availability changes.
+    var onCheckingStateChanged: ((Bool) -> Void)?
+
     private struct GitHubReleasePayload: Decodable {
         let tag_name: String
         let html_url: String
@@ -49,6 +52,7 @@ final class UpdateChecker {
     }
 
     private let defaults: UserDefaults
+    private let customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)?
     private(set) var isChecking = false
     private(set) var availableRelease: ReleaseInfo?
     private var pendingCompletions: [(UpdateCheckResult) -> Void] = []
@@ -85,8 +89,12 @@ final class UpdateChecker {
         defaults.set(version, forKey: Self.lastAutoPromptedVersionKey)
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)? = nil
+    ) {
         self.defaults = defaults
+        self.customCheckRunner = customCheckRunner
     }
 
     private static func makeEphemeralConfiguration() -> URLSessionConfiguration {
@@ -155,7 +163,15 @@ final class UpdateChecker {
 
     private func performCheck() {
         isChecking = true
+        onCheckingStateChanged?(true)
         let current = currentVersion
+
+        if let customCheckRunner {
+            customCheckRunner(current) { [weak self] result in
+                self?.finishCheck(with: result)
+            }
+            return
+        }
 
         // Primary: fast, non-rate-limited HEAD request to /releases/latest (302 Location -> /releases/tag/vX.Y.Z).
         var request = URLRequest(url: Self.releasesPageURL)
@@ -271,6 +287,7 @@ final class UpdateChecker {
                 nextDelay = Self.failureRetryInterval
             }
             self.onScheduleNextCheck?(nextDelay)
+            self.onCheckingStateChanged?(false)
             let completions = self.pendingCompletions
             self.pendingCompletions.removeAll()
             for handler in completions {

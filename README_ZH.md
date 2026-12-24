@@ -1,91 +1,52 @@
 <div align="center">
 
-<img src="assets/icon.png" width="88" height="88" alt="Wave" />
+<img src="assets/icon.png" width="72" height="72" alt="Wave" />
 
 # Wave
 
-一个极简的 macOS 菜单栏网速显示工具。
+在 Mac 菜单栏显示网速。
 
-[下载 DMG](https://github.com/yuanzhizhuu/wave/releases/latest) · [English](README.md) · **简体中文**
-
-<br />
+[下载](https://github.com/yuanzhizhuu/wave/releases/latest) · [English](README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.png" />
-  <img alt="Wave 预览" src="assets/hero-light.png" width="800" />
+  <img src="assets/hero-light.png" width="380" alt="Wave 在 Mac 菜单栏显示上下行网速，展开菜单可见近期波形和本机 IP 地址" />
 </picture>
 
 </div>
 
----
+实时显示上传和下载速度。点开菜单，可以查看最近的网速变化，或复制本机的局域网 IPv4 地址。
 
-## 功能
-
-- 菜单栏支持标准（`62pt`，`KB/s` / `Kbps`）、紧凑（`42pt`，`K`）双行 `↑` / `↓` 速率显示及极简双波浪图标模式（`22pt`），等宽数字、零文字断网态（`—`），纯黑白原生模板自动适配浅色与深色菜单栏。
-- 仅统计物理硬件网卡流量，在 VPN、代理、TUN 与分流场景（Clash、Surge、Sing-box、WireGuard、Tailscale 等）下不重复计数。
-- 纯 Swift / AppKit 实现，无第三方依赖，无弹窗面板，不写历史数据库，运行期无磁盘写入。
-- 网速无变化时不重绘；息屏自动暂停并归零。
-- 原生下拉菜单顶部内置无边框 Wave 实时头栏（实时上下行速率、仅在菜单展开时绘制的 60 点内存双波浪曲线、悬停逐点回溯查看历史上下行速率与时间差、点击复制物理网卡局域网 IP），所有偏好统一收纳至「设置」子菜单（上方依次为显示格式、箭头样式——波浪模式下自动隐藏并沿用上次选择——网速单位、刷新间隔、网络接口，底部分隔线下为登录时打开），外层保持极简。
-- 跟随系统语言（简体中文 / 英文）。
-
-## 环境要求
-
-- macOS 13.0 及以上
-- Apple Silicon（`arm64`）
+Wave 直接读取物理网卡流量，避免重复统计 VPN 隧道中的流量。网速历史只保存在内存中。
 
 ## 安装
 
-前往 [Releases](https://github.com/yuanzhizhuu/wave/releases/latest) 下载 `Wave.dmg`，将 `Wave.app` 拖入「应用程序」。
+适用于 Apple 芯片的 Mac，系统要求 macOS 13 或更高版本。
 
-> **自签名说明**：首次打开若被系统拦截，请在 **系统设置 → 隐私与安全性** 中选择允许，或在终端执行：
-> ```bash
-> xattr -cr /Applications/Wave.app
-> ```
+下载 [Wave.dmg](https://github.com/yuanzhizhuu/wave/releases/latest)，将 Wave 拖入「应用程序」。
 
-### 从源码编译
+Wave 采用临时签名。首次打开如被系统拦截，可在「系统设置 → 隐私与安全性」中允许打开。
 
-仅需 macOS Command Line Tools（`swiftc`、`codesign`、`hdiutil`）。
+## 编译
 
-```bash
-./scripts/build.sh      # 生成 dist/Wave.app
-./scripts/build_dmg.sh  # 生成 dist/Wave.dmg
+```sh
+./scripts/build.sh
 ```
 
 <details>
-<summary>实现细节</summary>
+<summary>开发说明</summary>
 
-- **流量统计**：通过 `sysctl` 读取 64 位内核计数器（`NET_RT_IFLIST2` / `if_data64`）并复用缓冲区，排除 `utun*`、`lo*`、`bridge*`、`awdl*` 等虚拟网卡，并过滤 1 KB/s 以下的后台底噪。
-- **调度与功耗**：串行 `.utility` QoS 队列、`DispatchSourceTimer` 定时器合并、纯事件驱动 `NWPathMonitor` + `SCDynamicStore` 网卡与 IP 变更通知、`NSWorkspace` 监听息屏与唤醒。
-- **开机自启**：基于 `SMAppService.mainApp`。
+使用 Swift 和 AppKit 编写，无第三方依赖。从源码编译建议使用包含 macOS 27 SDK 或更新版本的命令行工具（`swiftc`、`codesign`、`diskutil` / `hdiutil`）。
 
-```text
-wave/
-├── Sources/
-│   ├── main.swift
-│   ├── AppDelegate.swift
-│   ├── NetworkMonitor.swift
-│   ├── SpeedFormatter.swift
-│   ├── SettingsStore.swift
-│   ├── StatusBarRenderer.swift
-│   ├── MenuHeaderView.swift
-│   ├── UpdateChecker.swift
-│   └── UpdateWindowController.swift
-├── Resources/
-│   ├── Info.plist
-│   ├── en.lproj/Localizable.strings
-│   └── zh-Hans.lproj/Localizable.strings
-├── scripts/
-│   ├── build.sh
-│   ├── build_dmg.sh
-│   ├── generate_icon.swift
-│   ├── generate_hero.swift
-│   └── generate_social_preview.swift
-└── LICENSE
+```sh
+./scripts/test.sh       # 运行回归测试
+./scripts/build_dmg.sh  # 重新编译并生成 DMG
 ```
+
+启动后会静默检查 GitHub Releases 更新，之后按周期复查。偏好与更新状态保存在系统 `UserDefaults` 中。
 
 </details>
 
-## 协议
+## 许可
 
 [MIT](LICENSE)

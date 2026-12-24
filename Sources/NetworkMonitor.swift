@@ -27,14 +27,22 @@ struct ActiveNetworkInfo: Equatable {
     let localIPv4: String?
 }
 
-struct SpeedSample {
+struct SpeedSample: Equatable {
     let uploadBytesPerSec: Double
     let downloadBytesPerSec: Double
     let networkInfo: ActiveNetworkInfo
 }
 
+enum SpeedSampleResult: Equatable {
+    case sample(SpeedSample)
+    case baselineEstablished(ActiveNetworkInfo)
+    case timeGapExceeded(ActiveNetworkInfo)
+    case intervalTooShort
+    case readFailed
+}
+
 final class NetworkMonitor {
-    private struct CounterPair {
+    struct CounterPair: Equatable {
         let inBytes: UInt64
         let outBytes: UInt64
     }
@@ -359,37 +367,63 @@ final class NetworkMonitor {
         return connected + disconnected
     }
 
+    /// Overrides cached interface topology in unit tests without touching live SystemConfiguration state.
+    func configureInterfacesForTesting(
+        _ interfaces: [PhysicalInterfaceInfo],
+        connected: Set<String>,
+        ipv4: [String: String]
+    ) {
+        cachedPhysicalInterfaces = interfaces
+        connectedBSDNames = connected
+        interfaceIPv4 = ipv4
+        lastActivePhysicalBSDName = nil
+        resetBaseline()
+    }
+
     /// Samples 64-bit byte counters from the kernel routing table (NET_RT_IFLIST2)
     /// and computes upload/download speed across real physical interfaces only.
-    /// Returns `nil` if the kernel read transiently fails, preserving the prior baseline.
-    func sample(expectedInterval: TimeInterval, onlyInterfaceBSDName: String? = nil) -> SpeedSample? {
+    /// Explicitly distinguishes valid speed samples, baseline resets, abnormal intervals, and kernel read failures.
+    func sample(expectedInterval: TimeInterval, onlyInterfaceBSDName: String? = nil) -> SpeedSampleResult {
         let now = clock.now
-        guard let currentCounters = readKernelInterfaceCounters() else {
-            return nil
+        let currentCounters = readKernelInterfaceCounters()
+        return evaluateSample(
+            currentCounters: currentCounters,
+            at: now,
+            expectedInterval: expectedInterval,
+            onlyInterfaceBSDName: onlyInterfaceBSDName
+        )
+    }
+
+    /// Pure state transition for a single counter snapshot at a given monotonic instant.
+    func evaluateSample(
+        currentCounters: [String: CounterPair]?,
+        at now: ContinuousClock.Instant,
+        expectedInterval: TimeInterval,
+        onlyInterfaceBSDName: String? = nil
+    ) -> SpeedSampleResult {
+        guard let currentCounters else {
+            return .readFailed
         }
         let selectedFilter = (onlyInterfaceBSDName?.isEmpty == false) ? onlyInterfaceBSDName : nil
 
         guard let prevInstant = lastSampleInstant else {
             previousCounters = currentCounters
             lastSampleInstant = now
-            return SpeedSample(
-                uploadBytesPerSec: 0,
-                downloadBytesPerSec: 0,
-                networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
-            )
+            return .baselineEstablished(activeNetworkInfo(onlyInterfaceBSDName: selectedFilter))
         }
 
         let elapsed = prevInstant.duration(to: now)
         let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+        if dt <= 0.05 {
+            // Preserve the prior baseline so the next normal tick still measures accurately.
+            return .intervalTooShort
+        }
+
         let maxValidDt = max(expectedInterval * 3.5, 15.0)
-        if dt <= 0.05 || dt > maxValidDt {
+        if dt > maxValidDt {
             previousCounters = currentCounters
             lastSampleInstant = now
-            return SpeedSample(
-                uploadBytesPerSec: 0,
-                downloadBytesPerSec: 0,
-                networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
-            )
+            return .timeGapExceeded(activeNetworkInfo(onlyInterfaceBSDName: selectedFilter))
         }
 
         var totalDeltaIn: UInt64 = 0
@@ -431,11 +465,11 @@ final class NetworkMonitor {
         previousCounters = currentCounters
         lastSampleInstant = now
 
-        return SpeedSample(
+        return .sample(SpeedSample(
             uploadBytesPerSec: Double(totalDeltaOut) / dt,
             downloadBytesPerSec: Double(totalDeltaIn) / dt,
             networkInfo: activeNetworkInfo(onlyInterfaceBSDName: selectedFilter)
-        )
+        ))
     }
 
     private func readKernelInterfaceCounters() -> [String: CounterPair]? {
