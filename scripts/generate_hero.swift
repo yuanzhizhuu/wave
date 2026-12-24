@@ -1,428 +1,108 @@
 import Cocoa
-import CoreGraphics
+import CoreImage
+import ImageIO
 
-struct HeroTheme {
-    let isDark: Bool
-    let outputPath: String
+private func makeFallbackBackdrop(isDark: Bool, targetSize: CGSize) -> CGImage {
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(targetSize.width),
+        pixelsHigh: Int(targetSize.height),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ), let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+        fatalError("Failed to allocate fallback backdrop")
+    }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = nsCtx
+    let ctx = nsCtx.cgContext
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let colors: CFArray = isDark
+        ? [
+            CGColor(red: 0.035, green: 0.065, blue: 0.130, alpha: 1.0),
+            CGColor(red: 0.048, green: 0.105, blue: 0.205, alpha: 1.0),
+            CGColor(red: 0.036, green: 0.080, blue: 0.160, alpha: 1.0)
+        ] as CFArray
+        : [
+            CGColor(red: 0.925, green: 0.945, blue: 0.972, alpha: 1.0),
+            CGColor(red: 0.886, green: 0.920, blue: 0.962, alpha: 1.0),
+            CGColor(red: 0.935, green: 0.953, blue: 0.976, alpha: 1.0)
+        ] as CFArray
+    if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.52, 1.0]) {
+        ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: targetSize.width, y: targetSize.height), options: [])
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.cgImage!
 }
 
-func makeColor(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1.0) -> CGColor {
-    CGColor(red: r, green: g, blue: b, alpha: a)
+private func loadWallpaper(at path: String, isDark: Bool, targetSize: CGSize) -> CGImage {
+    guard FileManager.default.fileExists(atPath: path),
+          let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        return makeFallbackBackdrop(isDark: isDark, targetSize: targetSize)
+    }
+
+    // Use the original ungraded photograph with clean 2:1 aspect-fill crop (no light/dark tinting)
+    let srcW = CGFloat(cg.width)
+    let srcH = CGFloat(cg.height)
+    let targetAspect = targetSize.width / targetSize.height
+    let cropW = srcW
+    let cropH = min(srcH, cropW / targetAspect)
+    let cropTopOffset = srcH * 0.03
+    let cropRect = CGRect(x: 0, y: cropTopOffset, width: cropW, height: cropH).integral
+
+    let cropped = cg.cropping(to: cropRect) ?? cg
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(targetSize.width),
+        pixelsHigh: Int(targetSize.height),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ), let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+        fatalError("Failed to allocate wallpaper bitmap")
+    }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = nsCtx
+    let ctx = nsCtx.cgContext
+    ctx.interpolationQuality = .high
+    ctx.draw(cropped, in: CGRect(origin: .zero, size: targetSize))
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.cgImage!
 }
 
-func drawSymbol(
-    _ name: String,
-    pointSize: CGFloat,
-    weight: NSFont.Weight,
-    color: NSColor,
-    centeredAt center: CGPoint
-) {
-    let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-        .applying(.init(hierarchicalColor: color))
-    guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) else { return }
-    let s = img.size
-    img.draw(in: NSRect(x: center.x - s.width / 2, y: center.y - s.height / 2, width: s.width, height: s.height))
+private func makeFrostedGlassBackdrop(from baseCG: CGImage, blurRadiusPx: CGFloat, saturation: CGFloat) -> CGImage {
+    let img = CIImage(cgImage: baseCG)
+    var processed = img.clampedToExtent()
+    if let blur = CIFilter(name: "CIGaussianBlur") {
+        blur.setValue(processed, forKey: kCIInputImageKey)
+        blur.setValue(blurRadiusPx, forKey: kCIInputRadiusKey)
+        processed = blur.outputImage ?? processed
+    }
+    if let color = CIFilter(name: "CIColorControls") {
+        color.setValue(processed, forKey: kCIInputImageKey)
+        color.setValue(saturation, forKey: kCIInputSaturationKey)
+        processed = color.outputImage ?? processed
+    }
+    let gpuCtx = CIContext()
+    if let out = gpuCtx.createCGImage(processed, from: img.extent) {
+        return out
+    }
+    let swCtx = CIContext(options: [.useSoftwareRenderer: true])
+    return swCtx.createCGImage(processed, from: img.extent) ?? baseCG
 }
 
-func readAppVersion(rootDir: URL) -> String {
-    let plistURL = rootDir.appendingPathComponent("Resources/Info.plist")
-    guard let data = try? Data(contentsOf: plistURL),
-          let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-          let version = dict["CFBundleShortVersionString"] as? String,
-          !version.isEmpty else {
-        return "2.0.0"
-    }
-    return version
-}
-
-func drawClassicVectorArrow(isUp: Bool, center: CGPoint, color: CGColor, scale: CGFloat = 1.0, in ctx: CGContext) {
-    ctx.saveGState()
-    ctx.translateBy(x: center.x, y: center.y)
-    ctx.scaleBy(x: scale, y: scale)
-    let sign: CGFloat = isUp ? 1.0 : -1.0
-    let halfH: CGFloat = 3.0
-    let wingW: CGFloat = 2.45
-    let wingDrop: CGFloat = 2.35
-    let tipY = sign * halfH
-    let tailY = -sign * halfH
-
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: 0, y: tailY))
-    path.addLine(to: CGPoint(x: 0, y: tipY))
-    path.move(to: CGPoint(x: -wingW, y: tipY - sign * wingDrop))
-    path.addLine(to: CGPoint(x: 0, y: tipY))
-    path.addLine(to: CGPoint(x: wingW, y: tipY - sign * wingDrop))
-
-    ctx.addPath(path)
-    ctx.setStrokeColor(color)
-    ctx.setLineWidth(1.15)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.strokePath()
-    ctx.restoreGState()
-}
-
-func drawWaveWidget(
-    origin: CGPoint,
-    uploadText: String,
-    downloadText: String,
-    tint: NSColor
-) {
-    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-    ctx.saveGState()
-    ctx.translateBy(x: origin.x, y: origin.y)
-
-    let itemWidth: CGFloat = 62
-    let itemHeight: CGFloat = 22
-    let midY = itemHeight * 0.5
-    let rowSpread: CGFloat = 5.0
-    let topCenterY = midY + rowSpread
-    let bottomCenterY = midY - rowSpread
-
-    let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
-    let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
-
-    let rightParagraph = NSMutableParagraphStyle()
-    rightParagraph.alignment = .right
-    rightParagraph.lineBreakMode = .byClipping
-
-    let leftParagraph = NSMutableParagraphStyle()
-    leftParagraph.alignment = .left
-    leftParagraph.lineBreakMode = .byClipping
-
-    let valueAttrs: [NSAttributedString.Key: Any] = [
-        .font: valueFont,
-        .foregroundColor: tint,
-        .paragraphStyle: rightParagraph
-    ]
-    let unitAttrs: [NSAttributedString.Key: Any] = [
-        .font: unitFont,
-        .foregroundColor: tint.withAlphaComponent(0.72),
-        .paragraphStyle: leftParagraph
-    ]
-
-    let arrowCenterX: CGFloat = 5.0
-    let valueX: CGFloat = 9.0
-    let unitX: CGFloat = 38.5
-    let columnGap: CGFloat = 2.0
-    let valueWidth = unitX - columnGap - valueX
-    let unitWidth = itemWidth - unitX
-
-    func drawRow(_ text: String, centerY: CGFloat) {
-        let boxHeight: CGFloat = 11.0
-        let baselineY = centerY - valueFont.capHeight * 0.5
-        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
-        let value = parts.first ?? text
-        let unit = parts.count > 1 ? parts[1] : ""
-
-        NSAttributedString(string: value, attributes: valueAttrs).draw(
-            in: NSRect(x: valueX, y: baselineY + valueFont.ascender - boxHeight, width: valueWidth, height: boxHeight)
-        )
-        if !unit.isEmpty {
-            NSAttributedString(string: unit, attributes: unitAttrs).draw(
-                in: NSRect(x: unitX, y: baselineY + unitFont.ascender - boxHeight, width: unitWidth, height: boxHeight)
-            )
-        }
-    }
-
-    let arrowCG = tint.withAlphaComponent(0.92).cgColor
-    drawClassicVectorArrow(isUp: true, center: CGPoint(x: arrowCenterX, y: topCenterY), color: arrowCG, in: ctx)
-    drawClassicVectorArrow(isUp: false, center: CGPoint(x: arrowCenterX, y: bottomCenterY), color: arrowCG, in: ctx)
-
-    drawRow(uploadText, centerY: topCenterY)
-    drawRow(downloadText, centerY: bottomCenterY)
-
-    ctx.restoreGState()
-}
-
-func buildSmoothWavePath(coords: [CGPoint]) -> CGMutablePath {
-    let path = CGMutablePath()
-    guard coords.count >= 2 else { return path }
-    let n = coords.count
-    var deltas = [CGFloat](repeating: 0, count: n - 1)
-    var slopes = [CGFloat](repeating: 0, count: n)
-    for i in 0..<(n - 1) {
-        let dx = coords[i + 1].x - coords[i].x
-        deltas[i] = dx > 0 ? (coords[i + 1].y - coords[i].y) / dx : 0
-    }
-    slopes[0] = deltas[0]
-    slopes[n - 1] = deltas[n - 2]
-    for i in 1..<(n - 1) {
-        slopes[i] = (deltas[i - 1] * deltas[i] <= 0) ? 0 : (deltas[i - 1] + deltas[i]) * 0.5
-    }
-    for i in 0..<(n - 1) {
-        if abs(deltas[i]) < 1e-6 {
-            slopes[i] = 0; slopes[i + 1] = 0
-        } else {
-            let a = slopes[i] / deltas[i], b = slopes[i + 1] / deltas[i]
-            let sq = a * a + b * b
-            if sq > 9.0 {
-                let t = 3.0 / sqrt(sq)
-                slopes[i] = t * a * deltas[i]; slopes[i + 1] = t * b * deltas[i]
-            }
-        }
-    }
-    path.move(to: coords[0])
-    for i in 0..<(n - 1) {
-        let p0 = coords[i], p1 = coords[i + 1]
-        let dx = (p1.x - p0.x) / 3.0
-        path.addCurve(
-            to: p1,
-            control1: CGPoint(x: p0.x + dx, y: p0.y + slopes[i] * dx),
-            control2: CGPoint(x: p1.x - dx, y: p1.y - slopes[i + 1] * dx)
-        )
-    }
-    return path
-}
-
-func drawCopyGlyph(origin: CGPoint, color: CGColor, in ctx: CGContext) {
-    ctx.saveGState()
-    ctx.setStrokeColor(color)
-    ctx.setLineWidth(1.0)
-    ctx.setLineJoin(.round)
-    let front = CGRect(x: origin.x + 2.8, y: origin.y + 0.8, width: 6.4, height: 6.8)
-    ctx.addPath(CGPath(roundedRect: front, cornerWidth: 1.4, cornerHeight: 1.4, transform: nil))
-    ctx.strokePath()
-
-    let backPath = CGMutablePath()
-    backPath.move(to: CGPoint(x: origin.x + 2.4, y: origin.y + 3.0))
-    backPath.addLine(to: CGPoint(x: origin.x + 1.4, y: origin.y + 3.0))
-    backPath.addArc(tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 3.0), tangent2End: CGPoint(x: origin.x + 0.6, y: origin.y + 4.4), radius: 1.2)
-    backPath.addLine(to: CGPoint(x: origin.x + 0.6, y: origin.y + 8.4))
-    backPath.addArc(tangent1End: CGPoint(x: origin.x + 0.6, y: origin.y + 9.4), tangent2End: CGPoint(x: origin.x + 2.0, y: origin.y + 9.4), radius: 1.2)
-    backPath.addLine(to: CGPoint(x: origin.x + 6.0, y: origin.y + 9.4))
-    ctx.addPath(backPath)
-    ctx.strokePath()
-    ctx.restoreGState()
-}
-
-func sparklineHeightPt(forBytesPerSec bytesPerSec: Double) -> Double {
-    guard bytesPerSec.isFinite, bytesPerSec >= 1024.0 else { return 0 }
-    let anchorsK: [Double] = [1, 10, 20, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400]
-    let anchorsH: [Double] = [0.45, 1.50, 2.75, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60]
-    let x = bytesPerSec / 1024.0
-    if x <= anchorsK[0] { return anchorsH[0] }
-    for i in 1..<anchorsK.count where x <= anchorsK[i] {
-        let t = log(x / anchorsK[i - 1]) / log(anchorsK[i] / anchorsK[i - 1])
-        return min(64.0, max(0.0, anchorsH[i - 1] + t * (anchorsH[i] - anchorsH[i - 1])))
-    }
-    return min(64.0, max(0.0, 64.0 - 4.0 * pow(102400.0 / x, 0.65)))
-}
-
-func bilateralSmoothHeightsPt(_ rawHeightsPt: [Double], sigmaSpatial: Double = 1.1, sigmaRangePt: Double = 1.6) -> [Double] {
-    let n = rawHeightsPt.count
-    guard n >= 2 else { return rawHeightsPt }
-    let radius = 2
-    let twoSigS2 = 2.0 * sigmaSpatial * sigmaSpatial
-    let twoSigR2 = 2.0 * sigmaRangePt * sigmaRangePt
-    let spatialWeights: [Double] = (-radius...radius).map { k in exp(-Double(k * k) / twoSigS2) }
-    var smoothed = [Double](repeating: 0, count: n)
-    for i in 0..<n {
-        let hi = rawHeightsPt[i]
-        guard hi > 0 else {
-            smoothed[i] = 0
-            continue
-        }
-        var sum = 0.0
-        var total = 0.0
-        for j in max(0, i - radius)...min(n - 1, i + radius) {
-            let hj = rawHeightsPt[j]
-            let ws = spatialWeights[j - i + radius]
-            let dh = hj - hi
-            let wr = exp(-(dh * dh) / twoSigR2)
-            let w = ws * wr
-            sum += w * hj
-            total += w
-        }
-        smoothed[i] = total > 0 ? min(64.0, max(0.0, sum / total)) : hi
-    }
-    return smoothed
-}
-
-func drawWaveMenuHeader(origin: CGPoint, width: CGFloat, isDark: Bool, in ctx: CGContext) {
-    let primaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
-    let secondaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.56) : NSColor(calibratedWhite: 0.10, alpha: 0.52)
-    let tertiaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.36) : NSColor(calibratedWhite: 0.10, alpha: 0.34)
-    let downloadTint = isDark
-        ? NSColor(srgbRed: 90.0 / 255.0, green: 162.0 / 255.0, blue: 1.0, alpha: 1.0)
-        : NSColor(srgbRed: 26.0 / 255.0, green: 108.0 / 255.0, blue: 224.0 / 255.0, alpha: 1.0)
-    let uploadTint = isDark
-        ? NSColor(srgbRed: 245.0 / 255.0, green: 158.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)
-        : NSColor(srgbRed: 206.0 / 255.0, green: 106.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0)
-
-    let textInset: CGFloat = 14.0
-
-    // 1. Top live speed strip (y = 103 .. 119 relative to origin, centered at 111)
-    let topMidY = origin.y + 111.0
-    var cursorX = origin.x + textInset + 3.5
-
-    drawClassicVectorArrow(isUp: true, center: CGPoint(x: cursorX, y: topMidY), color: uploadTint.withAlphaComponent(0.85).cgColor, scale: 1.15, in: ctx)
-    cursorX += 6.0
-    let upStr = NSAttributedString(string: "1.24 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
-    upStr.draw(at: CGPoint(x: cursorX, y: topMidY - upStr.size().height * 0.5))
-    cursorX += upStr.size().width + 13.0
-
-    drawClassicVectorArrow(isUp: false, center: CGPoint(x: cursorX, y: topMidY), color: downloadTint.cgColor, scale: 1.15, in: ctx)
-    cursorX += 6.0
-    let dnStr = NSAttributedString(string: "48.6 MB/s", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .medium), .foregroundColor: primaryText])
-    dnStr.draw(at: CGPoint(x: cursorX, y: topMidY - dnStr.size().height * 0.5))
-
-    // 2. Borderless Soft Tide dual-wave sparkline (y = 26 .. 100 relative to origin, 246x74 canvas -> 236x64 plot)
-    let waveRect = CGRect(x: origin.x + 5.0, y: origin.y + 26.0, width: width - 10.0, height: 74.0)
-    let plotLeft = waveRect.minX + 5.0
-    let plotRight = waveRect.maxX - 5.0
-    let plotBottom = waveRect.minY + 5.5
-    let plotHeight: CGFloat = 64.0
-    let count = 60
-    let stepX = (plotRight - plotLeft) / CGFloat(count - 1)
-
-    let mb: Double = 1024.0 * 1024.0
-    var rawDlH: [Double] = []
-    var rawUlH: [Double] = []
-    rawDlH.reserveCapacity(count)
-    rawUlH.reserveCapacity(count)
-    for i in 0..<count {
-        let t = Double(i) / Double(count - 1)
-        // Realistic download progression from everyday browsing (~0.3-4 MB/s) into a 48.6 MB/s download burst
-        let dlMB = (i == count - 1)
-            ? 48.6
-            : max(0.06, 0.35 + 2.8 * exp(-pow((t - 0.25) / 0.12, 2)) + 11.0 * exp(-pow((t - 0.58) / 0.14, 2)) + 47.0 * exp(-pow((t - 0.96) / 0.16, 2)) + 0.6 * sin(t * 16.0))
-        // Realistic concurrent upload (~60 KB/s - 1.24 MB/s)
-        let ulMB = (i == count - 1)
-            ? 1.24
-            : max(0.03, 0.09 + 0.42 * exp(-pow((t - 0.34) / 0.14, 2)) + 0.26 * exp(-pow((t - 0.70) / 0.12, 2)) + 1.15 * exp(-pow((t - 1.0) / 0.15, 2)))
-        rawDlH.append(sparklineHeightPt(forBytesPerSec: dlMB * mb))
-        rawUlH.append(sparklineHeightPt(forBytesPerSec: ulMB * mb))
-    }
-
-    let smoothDlH = bilateralSmoothHeightsPt(rawDlH)
-    let smoothUlH = bilateralSmoothHeightsPt(rawUlH)
-
-    let heightScale = plotHeight / 64.0
-    let plotTop = plotBottom + plotHeight
-    var dlCoords: [CGPoint] = []
-    var ulCoords: [CGPoint] = []
-    for i in 0..<count {
-        let x = plotLeft + CGFloat(i) * stepX
-        let dlY = plotBottom + CGFloat(smoothDlH[i]) * heightScale
-        let ulY = plotBottom + CGFloat(smoothUlH[i]) * heightScale
-        dlCoords.append(CGPoint(x: x, y: dlY))
-        ulCoords.append(CGPoint(x: x, y: ulY))
-    }
-
-    let dlPath = buildSmoothWavePath(coords: dlCoords)
-    let ulPath = buildSmoothWavePath(coords: ulCoords)
-    let fillLocations: [CGFloat] = [0.0, 2.0 / 64.0, 6.0 / 64.0, 20.0 / 64.0, 40.0 / 64.0, 1.0]
-
-    func applyLeftFadeMask(leftRatio: CGFloat) {
-        ctx.saveGState()
-        ctx.setBlendMode(.destinationIn)
-        let clear = makeColor(1, 1, 1, 0)
-        let solid = makeColor(1, 1, 1, 1)
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [clear, solid, solid] as CFArray, locations: [0, leftRatio, 1.0]) {
-            ctx.drawLinearGradient(g, start: CGPoint(x: waveRect.minX, y: 0), end: CGPoint(x: waveRect.maxX, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-        ctx.restoreGState()
-    }
-
-    func applyVerticalMask(startY: CGFloat, endY: CGFloat, stops: [(CGFloat, CGFloat)]) {
-        ctx.saveGState()
-        ctx.setBlendMode(.destinationIn)
-        let colors = stops.map { makeColor(1, 1, 1, $0.1) }
-        let locations = stops.map(\.0)
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locations) {
-            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: startY), end: CGPoint(x: 0, y: endY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-        ctx.restoreGState()
-    }
-
-    func drawFixedFill(path: CGMutablePath, coords: [CGPoint], tint: NSColor, alphas: [CGFloat]) {
-        guard let first = coords.first, let last = coords.last else { return }
-        let fill = path.mutableCopy() ?? CGMutablePath()
-        fill.addLine(to: CGPoint(x: last.x, y: plotBottom))
-        fill.addLine(to: CGPoint(x: first.x, y: plotBottom))
-        fill.closeSubpath()
-        ctx.saveGState()
-        ctx.addPath(fill)
-        ctx.clip()
-        let colors = alphas.map { tint.withAlphaComponent($0).cgColor }
-        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: fillLocations) {
-            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: plotBottom), end: CGPoint(x: 0, y: plotTop), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        }
-        ctx.restoreGState()
-    }
-
-    // Whisper resting horizon
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    let horizon = CGMutablePath()
-    horizon.move(to: CGPoint(x: plotLeft, y: plotBottom))
-    horizon.addLine(to: CGPoint(x: plotRight, y: plotBottom))
-    ctx.addPath(horizon)
-    ctx.setStrokeColor(isDark ? makeColor(1, 1, 1, 0.09) : makeColor(0, 0, 0, 0.08))
-    ctx.setLineWidth(0.9)
-    ctx.strokePath()
-    applyLeftFadeMask(leftRatio: 0.16)
-    ctx.endTransparencyLayer()
-
-    // Background Upload Layer: luminous warm-amber mist (fixed multi-stop gradient) + soft height-adaptive top rim
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    drawFixedFill(
-        path: ulPath,
-        coords: ulCoords,
-        tint: uploadTint,
-        alphas: isDark ? [0.00, 0.09, 0.24, 0.31, 0.36, 0.40] : [0.00, 0.07, 0.20, 0.25, 0.29, 0.33]
-    )
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    ctx.saveGState()
-    ctx.addPath(ulPath)
-    ctx.setStrokeColor(uploadTint.withAlphaComponent(isDark ? 0.72 : 0.68).cgColor)
-    ctx.setLineWidth(1.05); ctx.setLineCap(.round); ctx.setLineJoin(.round)
-    ctx.strokePath()
-    ctx.restoreGState()
-    applyVerticalMask(startY: plotBottom + 0.55, endY: plotBottom + 4.5, stops: [(0.0, 0.0), (0.35, 0.68), (1.0, 1.0)])
-    ctx.endTransparencyLayer()
-    applyLeftFadeMask(leftRatio: 0.16)
-    ctx.endTransparencyLayer()
-
-    // Foreground Download Layer: glacier-blue silk ribbon + fixed multi-stop mist
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    drawFixedFill(
-        path: dlPath,
-        coords: dlCoords,
-        tint: downloadTint,
-        alphas: isDark ? [0.00, 0.04, 0.11, 0.17, 0.21, 0.24] : [0.00, 0.03, 0.09, 0.14, 0.17, 0.20]
-    )
-    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-    ctx.saveGState()
-    ctx.addPath(dlPath)
-    ctx.setStrokeColor(downloadTint.withAlphaComponent(0.95).cgColor)
-    ctx.setLineWidth(1.30); ctx.setLineCap(.round); ctx.setLineJoin(.round)
-    ctx.strokePath()
-    ctx.restoreGState()
-    applyVerticalMask(startY: plotBottom, endY: plotBottom + 5.0, stops: [(0.0, isDark ? 0.22 : 0.26), (0.45, 0.72), (1.0, 1.0)])
-    ctx.endTransparencyLayer()
-    applyLeftFadeMask(leftRatio: 0.16)
-    ctx.endTransparencyLayer()
-
-    // 3. Bottom network row: monochrome wifi symbol + Wi-Fi 192.168.1.23 + copy glyph
-    let netMidY = origin.y + 13.0
-    drawSymbol("wifi", pointSize: 11.0, weight: .medium, color: secondaryText, centeredAt: CGPoint(x: origin.x + textInset + 6.0, y: netMidY))
-
-    let netTitle = NSMutableAttributedString(string: "Wi-Fi", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: primaryText])
-    netTitle.append(NSAttributedString(string: "  192.168.1.23", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .regular), .foregroundColor: secondaryText]))
-    netTitle.draw(at: CGPoint(x: origin.x + textInset + 18.0, y: netMidY - netTitle.size().height * 0.5))
-
-    drawCopyGlyph(origin: CGPoint(x: origin.x + width - textInset - 10.0, y: netMidY - 5.0), color: tertiaryText.cgColor, in: ctx)
-}
-
-func renderHero(theme: HeroTheme, appVersion: String) {
-    let widthPt: CGFloat = 380
-    let heightPt: CGFloat = 344
-    let scale: CGFloat = 2.0
-    let pixelW = Int(widthPt * scale)
-    let pixelH = Int(heightPt * scale)
-
+private func renderNSView(_ view: NSView, appearance: NSAppearance, scale: CGFloat) -> CGImage {
+    let pixelW = Int(view.bounds.width * scale)
+    let pixelH = Int(view.bounds.height * scale)
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
         pixelsWide: pixelW,
@@ -434,9 +114,108 @@ func renderHero(theme: HeroTheme, appVersion: String) {
         colorSpaceName: .deviceRGB,
         bytesPerRow: 0,
         bitsPerPixel: 0
+    ) else {
+        fatalError("Failed to allocate view bitmap")
+    }
+    rep.size = view.bounds.size
+    view.appearance = appearance
+    appearance.performAsCurrentDrawingAppearance {
+        view.layoutSubtreeIfNeeded()
+        view.cacheDisplay(in: view.bounds, to: rep)
+    }
+    guard let cg = rep.cgImage else {
+        fatalError("Failed to extract CGImage from NSView")
+    }
+    return cg
+}
+
+private func makeRealisticHistory() -> ([SpeedHistoryPoint], Double, Double) {
+    // Natural 60-second network profile with independent upload & download bursts,
+    // calm valleys, and an active download settling smoothly to 24.6 MB/s.
+    let mb: Double = 1024.0 * 1024.0
+    let kb: Double = 1024.0
+    var buf = SpeedHistoryBuffer(capacity: 60)
+
+    let dlProfileMB: [Double] = [
+        0.04, 0.05, 0.03, 0.12, 0.35, 0.28, 0.08, 0.05, 0.02, 0.00,
+        0.18, 1.40, 5.20, 8.90, 9.40, 6.10, 2.80, 1.15, 0.62, 0.34,
+        0.18, 0.12, 0.22, 0.45, 0.31, 0.14, 0.06, 0.02, 0.00, 0.08,
+        0.42, 1.85, 3.60, 2.95, 1.40, 0.72, 0.48, 0.90, 3.80, 11.5,
+        24.2, 36.8, 43.5, 44.1, 39.2, 31.4, 22.8, 18.5, 21.6, 29.4,
+        35.8, 38.2, 34.6, 28.9, 24.1, 21.8, 23.2, 26.4, 25.8, 24.6
+    ]
+    let ulProfileMB: [Double] = [
+        0.02, 0.03, 0.01, 0.04, 0.08, 0.05, 0.02, 0.00, 0.00, 0.02,
+        0.12, 0.28, 0.42, 0.35, 0.22, 0.14, 0.10, 0.18, 0.65, 1.95,
+        3.20, 3.45, 2.60, 1.45, 0.68, 0.32, 0.15, 0.08, 0.04, 0.02,
+        0.05, 0.14, 0.26, 0.19, 0.11, 0.07, 0.05, 0.12, 0.34, 0.62,
+        0.95, 1.18, 1.32, 1.12, 0.88, 0.72, 0.58, 0.46, 0.54, 0.78,
+        0.96, 1.05, 0.92, 0.74, 0.64, 0.58, 0.68, 0.84, 0.86, 842.0 / 1024.0
+    ]
+
+    for i in 0..<60 {
+        buf.append(
+            upload: ulProfileMB[i] * mb,
+            download: dlProfileMB[i] * mb,
+            timestamp: 1000.0 + Double(i)
+        )
+    }
+    return (buf.chronologicalPoints(), 842.0 * kb, 24.6 * mb)
+}
+
+private func readAppVersion(rootDir: URL) -> String {
+    let plistURL = rootDir.appendingPathComponent("Resources/Info.plist")
+    guard let data = try? Data(contentsOf: plistURL),
+          let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          let version = dict["CFBundleShortVersionString"] as? String,
+          !version.isEmpty else {
+        return "2.3.2"
+    }
+    return version
+}
+
+private func drawSymbol(
+    _ name: String,
+    pointSize: CGFloat,
+    weight: NSFont.Weight,
+    color: NSColor,
+    centeredAt center: CGPoint
+) {
+    let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        .applying(.init(hierarchicalColor: color))
+    guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        .withSymbolConfiguration(config) else { return }
+    let s = img.size
+    img.draw(in: NSRect(x: center.x - s.width * 0.5, y: center.y - s.height * 0.5, width: s.width, height: s.height))
+}
+
+private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appVersion: String) {
+    let widthPt: CGFloat = 760
+    let heightPt: CGFloat = 380
+    let scale: CGFloat = 2.0
+    let pixelSize = CGSize(width: widthPt * scale, height: heightPt * scale)
+
+    let wallpaperPath = ProcessInfo.processInfo.environment["WAVE_HERO_WALLPAPER"]
+        ?? rootDir.appendingPathComponent("notes/hero-wallpaper.jpg").path
+    let baseWallpaper = loadWallpaper(at: wallpaperPath, isDark: isDark, targetSize: pixelSize)
+    let menuBarGlass = makeFrostedGlassBackdrop(from: baseWallpaper, blurRadiusPx: 34, saturation: isDark ? 1.30 : 1.20)
+    let menuGlass = makeFrostedGlassBackdrop(from: baseWallpaper, blurRadiusPx: 54, saturation: isDark ? 1.40 : 1.25)
+
+    let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)!
+
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(pixelSize.width),
+        pixelsHigh: Int(pixelSize.height),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
     ), let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
-        fputs("Failed to allocate bitmap context\n", stderr)
-        exit(1)
+        fatalError("Failed to allocate output bitmap")
     }
 
     NSGraphicsContext.saveGraphicsState()
@@ -444,190 +223,268 @@ func renderHero(theme: HeroTheme, appVersion: String) {
     let ctx = nsCtx.cgContext
     ctx.scaleBy(x: scale, y: scale)
 
-    let bounds = CGRect(x: 0, y: 0, width: widthPt, height: heightPt)
-    let outerPath = CGPath(roundedRect: bounds, cornerWidth: 18, cornerHeight: 18, transform: nil)
+    let canvasRect = CGRect(x: 0, y: 0, width: widthPt, height: heightPt)
+    let outerPath = CGPath(roundedRect: canvasRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
     ctx.saveGState()
     ctx.addPath(outerPath)
     ctx.clip()
 
-    // 1. Calm macOS gradient backdrop
-    let cs = CGColorSpaceCreateDeviceRGB()
-    if theme.isDark {
-        let bgColors = [
-            makeColor(0.04, 0.06, 0.12),
-            makeColor(0.05, 0.12, 0.24),
-            makeColor(0.06, 0.20, 0.36),
-            makeColor(0.04, 0.09, 0.19)
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 0.38, 0.74, 1.0]) {
-            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: widthPt, y: heightPt), options: [])
-        }
-        let bloom1 = [makeColor(0.12, 0.56, 0.88, 0.24), makeColor(0.12, 0.56, 0.88, 0.0)] as CFArray
-        if let g = CGGradient(colorsSpace: cs, colors: bloom1, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 260, y: 220), startRadius: 0, endCenter: CGPoint(x: 260, y: 220), endRadius: 240, options: [])
-        }
-        let bloom2 = [makeColor(0.28, 0.22, 0.78, 0.18), makeColor(0.28, 0.22, 0.78, 0.0)] as CFArray
-        if let g = CGGradient(colorsSpace: cs, colors: bloom2, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 70, y: 65), startRadius: 0, endCenter: CGPoint(x: 70, y: 65), endRadius: 200, options: [])
-        }
-    } else {
-        let bgColors = [
-            makeColor(0.87, 0.93, 0.99),
-            makeColor(0.75, 0.87, 0.98),
-            makeColor(0.80, 0.85, 0.99),
-            makeColor(0.90, 0.94, 0.99)
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 0.40, 0.76, 1.0]) {
-            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: widthPt, y: heightPt), options: [])
-        }
-        let bloom1 = [makeColor(0.25, 0.66, 0.96, 0.20), makeColor(0.25, 0.66, 0.96, 0.0)] as CFArray
-        if let g = CGGradient(colorsSpace: cs, colors: bloom1, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 255, y: 215), startRadius: 0, endCenter: CGPoint(x: 255, y: 215), endRadius: 240, options: [])
-        }
-        let bloom2 = [makeColor(0.55, 0.50, 0.95, 0.15), makeColor(0.55, 0.50, 0.95, 0.0)] as CFArray
-        if let g = CGGradient(colorsSpace: cs, colors: bloom2, locations: [0, 1]) {
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 65, y: 60), startRadius: 0, endCenter: CGPoint(x: 65, y: 60), endRadius: 200, options: [])
-        }
+    // 1. Misty layered mountain-ridge wallpaper backdrop
+    ctx.draw(baseWallpaper, in: canvasRect)
+
+    // 2. Authentic macOS translucent menu bar (28 pt)
+    let menuBarH: CGFloat = 28
+    let menuBarY = heightPt - menuBarH
+    let menuBarRect = CGRect(x: 0, y: menuBarY, width: widthPt, height: menuBarH)
+
+    ctx.saveGState()
+    ctx.clip(to: menuBarRect)
+    ctx.draw(menuBarGlass, in: canvasRect)
+    ctx.setFillColor(isDark
+        ? CGColor(red: 0.07, green: 0.10, blue: 0.13, alpha: 0.44)
+        : CGColor(red: 0.98, green: 0.99, blue: 1.00, alpha: 0.68))
+    ctx.fill(menuBarRect)
+    ctx.restoreGState()
+
+    ctx.setFillColor(isDark
+        ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.10)
+        : CGColor(red: 0, green: 0, blue: 0, alpha: 0.08))
+    ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: 0.5))
+
+    let barInk: NSColor = isDark ? NSColor(calibratedWhite: 0.97, alpha: 0.95) : NSColor(calibratedWhite: 0.08, alpha: 0.92)
+    let barMuted: NSColor = isDark ? NSColor(calibratedWhite: 0.97, alpha: 0.82) : NSColor(calibratedWhite: 0.08, alpha: 0.80)
+
+    drawSymbol("apple.logo", pointSize: 13.0, weight: .medium, color: barInk, centeredAt: CGPoint(x: 20, y: menuBarY + 14.5))
+    let leftItems: [(String, Bool)] = [("Finder", true), ("File", false), ("Edit", false), ("View", false), ("Window", false)]
+    var lx: CGFloat = 41
+    for (title, bold) in leftItems {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13.0, weight: bold ? .semibold : .regular),
+            .foregroundColor: bold ? barInk : barMuted
+        ]
+        let sz = NSString(string: title).size(withAttributes: attrs)
+        NSString(string: title).draw(at: CGPoint(x: lx, y: menuBarY + (menuBarH - sz.height) * 0.5 + 0.5), withAttributes: attrs)
+        lx += sz.width + 16
     }
 
-    // 2. macOS Menu Bar (upper-right desktop framing, no truncated left Finder menus)
-    let menuBarH: CGFloat = 32
-    let menuBarY = heightPt - menuBarH
-    ctx.setFillColor(theme.isDark ? makeColor(0.08, 0.10, 0.15, 0.74) : makeColor(1.0, 1.0, 1.0, 0.72))
-    ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: menuBarH))
-    ctx.setFillColor(theme.isDark ? makeColor(1, 1, 1, 0.09) : makeColor(0, 0, 0, 0.08))
-    ctx.fill(CGRect(x: 0, y: menuBarY, width: widthPt, height: 0.75))
-
-    let barInk: NSColor = theme.isDark ? .white : NSColor(calibratedWhite: 0.08, alpha: 1.0)
-    let rightMargin: CGFloat = 26
-
+    // Right status cluster: Wave (pressed) + solid Battery + Wi-Fi + Control Center + Time
+    let rightEdge = widthPt - 16
     let timeStr = "Tue 09:41"
-    let timeAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: barInk]
+    let timeAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 13.0, weight: .medium),
+        .foregroundColor: barInk
+    ]
     let timeSize = NSString(string: timeStr).size(withAttributes: timeAttrs)
-    let timeX = widthPt - rightMargin - timeSize.width
-    NSString(string: timeStr).draw(at: CGPoint(x: timeX, y: menuBarY + (menuBarH - timeSize.height) / 2 + 0.5), withAttributes: timeAttrs)
+    let timeX = rightEdge - timeSize.width
+    NSString(string: timeStr).draw(at: CGPoint(x: timeX, y: menuBarY + (menuBarH - timeSize.height) * 0.5 + 0.5), withAttributes: timeAttrs)
 
-    drawSymbol("switch.2", pointSize: 12.5, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 20, y: menuBarY + 16))
-    drawSymbol("wifi", pointSize: 13.0, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 48, y: menuBarY + 16))
-    drawSymbol("battery.100", pointSize: 15.0, weight: .regular, color: barInk, centeredAt: CGPoint(x: timeX - 80, y: menuBarY + 16))
+    drawSymbol("switch.2", pointSize: 12.2, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 20, y: menuBarY + 14))
+    drawSymbol("wifi", pointSize: 12.8, weight: .medium, color: barInk, centeredAt: CGPoint(x: timeX - 47, y: menuBarY + 14))
+    drawSymbol("battery.100", pointSize: 14.8, weight: .regular, color: barInk, centeredAt: CGPoint(x: timeX - 79, y: menuBarY + 14))
 
-    let waveWidth: CGFloat = 62
-    let waveX = timeX - 104 - waveWidth
+    let (history, liveUp, liveDown) = makeRealisticHistory()
+    let upText = SpeedFormatter.formatRate(liveUp, mode: .bytes, displayStyle: .standard)
+    let downText = SpeedFormatter.formatRate(liveDown, mode: .bytes, displayStyle: .standard)
+
+    let waveW: CGFloat = StatusBarRenderer.standardItemWidth
+    let waveH: CGFloat = StatusBarRenderer.itemHeight
+    let waveX = timeX - 104 - waveW
     let pillX = waveX - 6
-    let pillRect = CGRect(x: pillX, y: menuBarY + 3, width: waveWidth + 12, height: menuBarH - 6)
+    let pillRect = CGRect(x: pillX, y: menuBarY + 3, width: waveW + 12, height: menuBarH - 6)
     ctx.saveGState()
-    ctx.addPath(CGPath(roundedRect: pillRect, cornerWidth: 6, cornerHeight: 6, transform: nil))
-    ctx.setFillColor(theme.isDark ? makeColor(1, 1, 1, 0.16) : makeColor(0, 0, 0, 0.10))
+    ctx.addPath(CGPath(roundedRect: pillRect, cornerWidth: 5.5, cornerHeight: 5.5, transform: nil))
+    ctx.setFillColor(isDark
+        ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.16)
+        : CGColor(red: 0, green: 0, blue: 0, alpha: 0.09))
     ctx.fillPath()
     ctx.restoreGState()
 
-    drawWaveWidget(origin: CGPoint(x: waveX, y: menuBarY + 5), uploadText: "1.24 MB/s", downloadText: "48.6 MB/s", tint: barInk)
+    let statusTemplate = StatusBarRenderer.render(
+        uploadText: upText,
+        downloadText: downText,
+        arrowStyle: .arrow,
+        displayStyle: .standard,
+        isOffline: false
+    )
+    let tintedStatus = NSImage(size: statusTemplate.size, flipped: false) { rect in
+        statusTemplate.draw(in: rect)
+        barInk.setFill()
+        rect.fill(using: .sourceIn)
+        return true
+    }
+    tintedStatus.draw(in: NSRect(x: waveX, y: menuBarY + (menuBarH - waveH) * 0.5, width: waveW, height: waveH))
 
-    // 3. Expanded Wave Native Dropdown Menu (Live Wave Header 256x122 + 3 calm rows, no submenu)
-    let menuW: CGFloat = 256
-    let menuH: CGFloat = 250
-    let menuX = min(pillX, widthPt - menuW - rightMargin)
+    // 3. Refined macOS native dropdown menu (tighter real NSMenu row rhythm + layered shadow + Liquid Glass rim)
+    let menuW: CGFloat = MenuHeaderView.defaultSize.width
+    let menuH: CGFloat = 234
+    let menuX = min(pillX, widthPt - menuW - 16)
     let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
     let menuPath = CGPath(roundedRect: menuRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
 
+    // Wide ambient shadow
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 32, color: makeColor(0, 0, 0, theme.isDark ? 0.52 : 0.18))
+    ctx.setShadow(offset: CGSize(width: 0, height: -16), blur: 38, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.54 : 0.20))
     ctx.addPath(menuPath)
-    ctx.setFillColor(theme.isDark ? makeColor(0.13, 0.16, 0.22, 0.92) : makeColor(0.98, 0.99, 1.0, 0.90))
+    ctx.setFillColor(isDark
+        ? CGColor(red: 0.09, green: 0.12, blue: 0.15, alpha: 0.72)
+        : CGColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 0.82))
     ctx.fillPath()
     ctx.restoreGState()
 
+    // Tighter contact shadow for crisp elevation
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 8, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.30 : 0.09))
+    ctx.addPath(menuPath)
+    ctx.setFillColor(isDark
+        ? CGColor(red: 0.09, green: 0.12, blue: 0.15, alpha: 0.60)
+        : CGColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 0.70))
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Frosted glass refraction of the wallpaper behind the menu
     ctx.saveGState()
     ctx.addPath(menuPath)
-    ctx.setStrokeColor(theme.isDark ? makeColor(1, 1, 1, 0.16) : makeColor(0, 0, 0, 0.10))
+    ctx.clip()
+    ctx.draw(menuGlass, in: canvasRect)
+    ctx.setFillColor(isDark
+        ? CGColor(red: 0.10, green: 0.13, blue: 0.17, alpha: 0.72)
+        : CGColor(red: 0.98, green: 0.988, blue: 0.995, alpha: 0.84))
+    ctx.fill(menuRect)
+    ctx.restoreGState()
+
+    // Crisp specular glass border
+    ctx.saveGState()
+    ctx.addPath(menuPath)
+    ctx.setStrokeColor(isDark
+        ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.20)
+        : CGColor(red: 1, green: 1, blue: 1, alpha: 0.76))
     ctx.setLineWidth(0.9)
     ctx.strokePath()
     ctx.restoreGState()
 
-    let primaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 1.0) : NSColor(calibratedWhite: 0.10, alpha: 1.0)
-    let secondaryText: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.48) : NSColor(calibratedWhite: 0.10, alpha: 0.45)
-    let chevronColor: NSColor = theme.isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.65) : NSColor(calibratedWhite: 0.15, alpha: 0.65)
-    let sepColor = theme.isDark ? makeColor(1, 1, 1, 0.12) : makeColor(0, 0, 0, 0.09)
-    let menuFont = NSFont.systemFont(ofSize: 13, weight: .regular)
-    let previewFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+    if !isDark {
+        ctx.saveGState()
+        let outerRing = CGPath(roundedRect: menuRect.insetBy(dx: -0.5, dy: -0.5), cornerWidth: 14.5, cornerHeight: 14.5, transform: nil)
+        ctx.addPath(outerRing)
+        ctx.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.09))
+        ctx.setLineWidth(0.5)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
 
-    // Wave Header inside top of main menu
-    drawWaveMenuHeader(origin: CGPoint(x: menuX, y: menuY + menuH - 130), width: menuW, isDark: theme.isDark, in: ctx)
+    // Render REAL compiled MenuHeaderView from Sources/MenuHeaderView.swift
+    let headerView = MenuHeaderView(frame: NSRect(origin: .zero, size: MenuHeaderView.defaultSize))
+    let netInfo = ActiveNetworkInfo(
+        isOffline: false,
+        isWiFi: true,
+        interfaceDisplayName: "Wi-Fi",
+        bsdName: "en0",
+        localIPv4: "192.168.1.23"
+    )
+    let snapshot = MenuHeaderSnapshot(
+        history: history,
+        currentUploadBytesPerSec: liveUp,
+        currentDownloadBytesPerSec: liveDown,
+        refreshInterval: 1.0,
+        windowSeconds: 60.0,
+        networkInfo: netInfo,
+        unitMode: .bytes,
+        arrowStyle: .arrow
+    )
+    appearance.performAsCurrentDrawingAppearance {
+        headerView.update(snapshot: snapshot)
+    }
+    let headerCG = renderNSView(headerView, appearance: appearance, scale: scale)
+    let headerRect = CGRect(
+        x: menuX,
+        y: menuY + menuH - MenuHeaderView.defaultSize.height - 6,
+        width: MenuHeaderView.defaultSize.width,
+        height: MenuHeaderView.defaultSize.height
+    )
+    ctx.draw(headerCG, in: headerRect)
 
-    func drawRow(
-        in rectX: CGFloat,
-        width rectW: CGFloat,
-        textInset: CGFloat,
-        yCenter: CGFloat,
-        label: String,
-        preview: String? = nil,
-        chevron: Bool = false,
-        shortcut: String? = nil
-    ) {
+    // Authentic compact macOS NSMenu rows
+    let primaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.95) : NSColor(calibratedWhite: 0.09, alpha: 0.94)
+    let secondaryText: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.46) : NSColor(calibratedWhite: 0.09, alpha: 0.44)
+    let chevronColor: NSColor = isDark ? NSColor(calibratedWhite: 0.96, alpha: 0.60) : NSColor(calibratedWhite: 0.12, alpha: 0.54)
+    let sepColor = isDark ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.12) : CGColor(red: 0, green: 0, blue: 0, alpha: 0.085)
+    let menuFont = NSFont.menuFont(ofSize: 13)
+    let previewFont = NSFont.menuFont(ofSize: 12)
+
+    func drawMenuRow(yCenter: CGFloat, label: String, preview: String? = nil, chevron: Bool = false, shortcut: String? = nil) {
         let attr = NSMutableAttributedString(string: label, attributes: [.font: menuFont, .foregroundColor: primaryText])
         if let preview {
             attr.append(NSAttributedString(string: "  \(preview)", attributes: [.font: previewFont, .foregroundColor: secondaryText]))
         }
         let sz = attr.size()
-        let textX = rectX + textInset
-        attr.draw(at: CGPoint(x: textX, y: yCenter - sz.height / 2 + 0.5))
+        attr.draw(at: CGPoint(x: menuX + 14, y: yCenter - sz.height * 0.5 + 0.5))
 
         if chevron {
-            drawSymbol("chevron.right", pointSize: 10, weight: .semibold, color: chevronColor, centeredAt: CGPoint(x: rectX + rectW - 18, y: yCenter))
+            drawSymbol("chevron.right", pointSize: 9.8, weight: .semibold, color: chevronColor, centeredAt: CGPoint(x: menuX + menuW - 18, y: yCenter))
         }
         if let shortcut {
             let sAttrs: [NSAttributedString.Key: Any] = [.font: menuFont, .foregroundColor: secondaryText]
             let sSz = NSString(string: shortcut).size(withAttributes: sAttrs)
-            NSString(string: shortcut).draw(at: CGPoint(x: rectX + rectW - 16 - sSz.width, y: yCenter - sSz.height / 2 + 0.5), withAttributes: sAttrs)
+            NSString(string: shortcut).draw(at: CGPoint(x: menuX + menuW - 16 - sSz.width, y: yCenter - sSz.height * 0.5 + 0.5), withAttributes: sAttrs)
         }
     }
 
-    var rowY = menuY + menuH - 136
+    var rowY = headerRect.minY - 5
     ctx.setFillColor(sepColor)
-    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
+    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.5))
 
-    rowY -= 20
-    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Settings", chevron: true)
+    rowY -= 18
+    drawMenuRow(yCenter: rowY, label: "Settings", chevron: true)
 
-    rowY -= 27
-    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Check for Updates", preview: "v\(appVersion)")
+    rowY -= 24
+    drawMenuRow(yCenter: rowY, label: "Check for Updates", preview: "v\(appVersion)")
 
-    rowY -= 19
+    rowY -= 17
     ctx.setFillColor(sepColor)
-    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.75))
+    ctx.fill(CGRect(x: menuX + 14, y: rowY, width: menuW - 28, height: 0.5))
 
-    rowY -= 19
-    drawRow(in: menuX, width: menuW, textInset: 14, yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
+    rowY -= 18
+    drawMenuRow(yCenter: rowY, label: "Quit Wave", shortcut: "⌘Q")
 
-    ctx.restoreGState() // End outer clip
-
-    ctx.saveGState()
-    ctx.addPath(outerPath)
-    ctx.setStrokeColor(theme.isDark ? makeColor(1, 1, 1, 0.12) : makeColor(0, 0, 0, 0.08))
-    ctx.setLineWidth(1.0)
-    ctx.strokePath()
     ctx.restoreGState()
-
     NSGraphicsContext.restoreGraphicsState()
 
     guard let png = rep.representation(using: .png, properties: [:]) else {
-        fputs("Failed to encode PNG\n", stderr)
-        exit(1)
+        fatalError("Failed to encode PNG")
     }
     do {
-        try png.write(to: URL(fileURLWithPath: theme.outputPath))
-        print("Generated \(theme.outputPath) (\(png.count) bytes)")
+        try png.write(to: URL(fileURLWithPath: outputPath))
+        print("Generated \(outputPath) (\(png.count) bytes)")
     } catch {
-        fputs("Failed to write \(theme.outputPath): \(error)\n", stderr)
-        exit(1)
+        fatalError("Failed to write \(outputPath): \(error)")
     }
 }
 
-let rootDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let appVersion = readAppVersion(rootDir: rootDir)
-let assetsDir = rootDir.appendingPathComponent("assets")
-try? FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+@main
+struct HeroRenderer {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
 
-renderHero(theme: HeroTheme(isDark: false, outputPath: assetsDir.appendingPathComponent("hero-light.png").path), appVersion: appVersion)
-renderHero(theme: HeroTheme(isDark: true, outputPath: assetsDir.appendingPathComponent("hero-dark.png").path), appVersion: appVersion)
+        let rootDir = URL(fileURLWithPath: CommandLine.arguments.count > 1
+            ? CommandLine.arguments[1]
+            : FileManager.default.currentDirectoryPath)
+        let appVersion = readAppVersion(rootDir: rootDir)
+        let assetsDir = rootDir.appendingPathComponent("assets")
+        try? FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+
+        renderShowcase(
+            rootDir: rootDir,
+            isDark: false,
+            outputPath: assetsDir.appendingPathComponent("hero-light.png").path,
+            appVersion: appVersion
+        )
+        renderShowcase(
+            rootDir: rootDir,
+            isDark: true,
+            outputPath: assetsDir.appendingPathComponent("hero-dark.png").path,
+            appVersion: appVersion
+        )
+    }
+}

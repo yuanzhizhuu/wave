@@ -10,14 +10,16 @@ Network speed in your Mac’s menu bar.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png" />
-  <img src="assets/hero-light.png" width="380" alt="Wave in the macOS menu bar with upload and download speeds, a graph of recent activity, and a local IP address" />
+  <img src="assets/hero-light.png" width="760" alt="Wave in the macOS menu bar with upload and download speeds, a graph of recent activity, and a local IP address" />
 </picture>
 
 </div>
 
-Wave shows your upload and download speeds in the menu bar. Click to see recent activity or copy your local IPv4 address.
+Wave shows live upload and download speeds in the menu bar, with Standard, Compact, and Wave icon styles, plus a choice of bytes or bits.
 
-It reads physical network interfaces to avoid counting VPN traffic twice. Speed history stays in memory.
+Click the menu bar item to view recent activity, hover across the graph to inspect earlier readings, or click the bottom row to copy your local IPv4 address.
+
+It reads physical network interfaces only, so VPN and proxy traffic isn’t counted twice. Speed history stays in memory, and sampling pauses automatically while the display sleeps.
 
 ## Install
 

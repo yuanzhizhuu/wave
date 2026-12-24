@@ -10,14 +10,16 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png" />
-  <img src="assets/hero-light.png" width="380" alt="Wave 在 Mac 菜单栏显示上下行网速，展开菜单可见近期波形和本机 IP 地址" />
+  <img src="assets/hero-light.png" width="760" alt="Wave 在 Mac 菜单栏显示上下行网速，展开菜单可见近期波形和本机 IP 地址" />
 </picture>
 
 </div>
 
-实时显示上传和下载速度。点开菜单，可以查看最近的网速变化，或复制本机的局域网 IPv4 地址。
+在菜单栏实时显示上传和下载速度，支持标准、紧凑和波浪图标三种样式，也可以切换字节或比特单位。
 
-Wave 直接读取物理网卡流量，避免重复统计 VPN 隧道中的流量。网速历史只保存在内存中。
+点开菜单能看到最近一段时间的速度曲线，鼠标滑过可以回看每一刻的读数，点击底部即可复制本机局域网 IPv4 地址。
+
+只统计物理网卡流量，使用 VPN 或代理时不会重复计数；历史记录只留在内存中，息屏时自动暂停。
 
 ## 安装
 
