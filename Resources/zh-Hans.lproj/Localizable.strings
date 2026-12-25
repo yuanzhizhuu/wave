@@ -40,8 +40,9 @@
 "arrow.triangle" = "三角";
 
 "settings.monitor_scope" = "网络接口";
-"settings.interface_auto" = "自动（全部物理接口）";
 "settings.interface_auto_short" = "自动";
+"settings.interface_auto_detail" = "全部物理接口";
+"settings.interface_disconnected" = "未连接";
 
 "alert.launch_at_login_title" = "无法更改「登录时打开」";
 "alert.ok" = "好";

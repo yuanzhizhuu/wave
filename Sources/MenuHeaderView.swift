@@ -100,7 +100,7 @@ enum WaveSparklineScale {
 }
 
 /// Ergonomic Apple-native Okabe-Ito inspired palette (colorblind-safe, OKLCH-balanced for Light & Dark glass):
-/// Glacier Blue for Download (protagonist), Warm Amber for Upload (high-legibility counterpart).
+/// symmetric visual weight across Warm Amber (Upload) and Glacier Blue (Download).
 enum WavePalette {
     static func downloadColor(isDark: Bool) -> NSColor {
         isDark
@@ -127,6 +127,11 @@ private struct SparklineScrubState: Equatable {
 /// Top status strip showing colored-arrow live speeds at rest, and seamlessly switching in-place
 /// to exact hovered sample speeds + borderless relative-time text while scrubbing the sparkline.
 private final class TopStatusStripView: NSView {
+    /// Symmetric arrow opacities for Upload and Download (active / idle / offline-or-unrecorded).
+    private static let activeArrowAlpha: CGFloat = 0.95
+    private static let idleArrowAlpha: CGFloat = 0.65
+    private static let mutedArrowAlpha: CGFloat = 0.30
+
     private var uploadText: String = "0 KB/s"
     private var downloadText: String = "0 KB/s"
     private var isUploadActive: Bool = false
@@ -253,7 +258,7 @@ private final class TopStatusStripView: NSView {
         var cursorX: CGFloat = 3.5
 
         // Upload vector arrow (warm amber)
-        let upArrowAlpha: CGFloat = isMutedState ? 0.30 : (isUploadActive ? 0.85 : 0.55)
+        let upArrowAlpha: CGFloat = isMutedState ? Self.mutedArrowAlpha : (isUploadActive ? Self.activeArrowAlpha : Self.idleArrowAlpha)
         ctx.saveGState()
         ctx.translateBy(x: cursorX, y: midY)
         ctx.scaleBy(x: arrowScale, y: arrowScale)
@@ -280,7 +285,7 @@ private final class TopStatusStripView: NSView {
         cursorX += upSize.width + groupGap
 
         // Download vector arrow (glacier blue)
-        let downArrowAlpha: CGFloat = isMutedState ? 0.30 : (isDownloadActive ? 1.0 : 0.78)
+        let downArrowAlpha: CGFloat = isMutedState ? Self.mutedArrowAlpha : (isDownloadActive ? Self.activeArrowAlpha : Self.idleArrowAlpha)
         ctx.saveGState()
         ctx.translateBy(x: cursorX, y: midY)
         ctx.scaleBy(x: arrowScale, y: arrowScale)
@@ -368,19 +373,19 @@ private final class TopStatusStripView: NSView {
     }
 }
 
-/// Borderless symmetric mirror dual-wave sparkline floating directly on macOS Liquid Glass:
-/// fixed 0.5 pt center axis, Warm Amber upload growing upward and Glacier Blue download growing downward
-/// with equal `36 pt` logarithmic scale (`WaveSparklineScale`), two-stop outward fills, and hover freeze scrubbing
-/// with unmodified raw sample readouts.
+/// Borderless symmetric dual-baseline mirror sparkline floating directly on macOS Liquid Glass:
+/// twin 0.5 pt pixel-symmetric baselines separated by an 8 pt breathing channel (`36 pt` upload upward + `8 pt` gap + `36 pt` download downward),
+/// shared `36 pt` logarithmic scale (`WaveSparklineScale`), two-stop outward fills, and hover freeze scrubbing with unmodified raw sample readouts.
 private final class WaveSparklineView: NSView {
     var onScrubChange: ((SparklineScrubState?) -> Void)?
 
     static let plotHorizontalInset: CGFloat = 5.0
     static let plotVerticalInset: CGFloat = 5.0
+    static let centerAxisGap: CGFloat = 8.0
 
     private static let waveLineWidth: CGFloat = 1.2
     private static let axisLineWidth: CGFloat = 0.5
-    private static let axisAlpha: CGFloat = 0.12
+    private static let axisAlpha: CGFloat = 0.09
     private static let fillMaxAlpha: CGFloat = 0.24
     private static let leftFadeRatio: CGFloat = 0.10
     private static let scrubRightOpacityMultiplier: CGFloat = 0.30
@@ -572,9 +577,12 @@ private final class WaveSparklineView: NSView {
         let (plotLeft, plotRight) = plotHorizontalSpan
         let plotBottom = Self.plotVerticalInset
         let plotTop = bounds.height - Self.plotVerticalInset
-        let plotHeight = max(12.0, plotTop - plotBottom)
-        let halfHeight = plotHeight * 0.5
-        let midY = alignedHairlineCoordinate(plotBottom + halfHeight, lineWidth: Self.axisLineWidth, in: ctx)
+        let plotHeight = max(Self.centerAxisGap + 12.0, plotTop - plotBottom)
+        let channelHeight = (plotHeight - Self.centerAxisGap) * 0.5
+        let rawCenterY = plotBottom + plotHeight * 0.5
+        let halfGap = Self.centerAxisGap * 0.5
+        let upAxisY = alignedHairlineCoordinate(rawCenterY + halfGap, lineWidth: Self.axisLineWidth, bias: 1, in: ctx)
+        let downAxisY = alignedHairlineCoordinate(rawCenterY - halfGap, lineWidth: Self.axisLineWidth, bias: -1, in: ctx)
 
         var downloadPeak: Double = 0
         var uploadPeak: Double = 0
@@ -587,10 +595,10 @@ private final class WaveSparklineView: NSView {
         let hasUploadActivity = uploadPeak >= SpeedFormatter.noiseFloorBytesPerSec
 
         if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
-            // Identical 0.5 pt center axis and left-only 10% fade when completely idle
+            // Identical twin 0.5 pt baselines and left-only 10% fade when completely idle
             hasDrawnIdleFrame = true
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawCenterAxis(plotLeft: plotLeft, plotRight: plotRight, midY: midY, in: ctx)
+            drawBaselines(plotLeft: plotLeft, plotRight: plotRight, upAxisY: upAxisY, downAxisY: downAxisY, in: ctx)
             applyLeftPlotFade(in: ctx, plotLeft: plotLeft, plotRight: plotRight)
             ctx.endTransparencyLayer()
             return
@@ -601,7 +609,7 @@ private final class WaveSparklineView: NSView {
         let downloadColor = WavePalette.downloadColor(isDark: isDark)
         let uploadColor = WavePalette.uploadColor(isDark: isDark)
         let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
-        let heightScale = halfHeight / CGFloat(WaveSparklineScale.referenceHalfHeight)
+        let heightScale = channelHeight / CGFloat(WaveSparklineScale.referenceHalfHeight)
 
         let uploadHeightsPt = hasUploadActivity
             ? points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
@@ -615,7 +623,7 @@ private final class WaveSparklineView: NSView {
                 heightsPt: uploadHeightsPt,
                 plotLeft: plotLeft,
                 stepX: stepX,
-                midY: midY,
+                axisY: upAxisY,
                 direction: 1.0,
                 heightScale: heightScale
             )
@@ -625,7 +633,7 @@ private final class WaveSparklineView: NSView {
                 heightsPt: downloadHeightsPt,
                 plotLeft: plotLeft,
                 stepX: stepX,
-                midY: midY,
+                axisY: downAxisY,
                 direction: -1.0,
                 heightScale: heightScale
             )
@@ -651,11 +659,11 @@ private final class WaveSparklineView: NSView {
             scrub.x < plotRight - 0.5 ? scrub.x : nil
         }
 
-        // Layer A: center axis + both waveform channels share a single left-edge 10% horizontal fade
+        // Layer A: twin baselines + both waveform channels share a single left-edge 10% horizontal fade
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-        // Pass 0: Fixed center axis (never dimmed by right-side scrub fade)
-        drawCenterAxis(plotLeft: plotLeft, plotRight: plotRight, midY: midY, in: ctx)
+        // Pass 0: Fixed twin baselines (never dimmed by right-side scrub fade)
+        drawBaselines(plotLeft: plotLeft, plotRight: plotRight, upAxisY: upAxisY, downAxisY: downAxisY, in: ctx)
 
         // Layer B: Both waveform channels; right-side 30% opacity mask applies to waves only
         if splitX != nil {
@@ -666,8 +674,8 @@ private final class WaveSparklineView: NSView {
                 fillCurvePath: uploadPaths.fill,
                 strokePath: uploadPaths.stroke,
                 coords: uploadCoords,
-                midY: midY,
-                outerY: midY + halfHeight,
+                axisY: upAxisY,
+                outerY: upAxisY + channelHeight,
                 color: uploadColor,
                 isDark: isDark,
                 in: ctx
@@ -678,8 +686,8 @@ private final class WaveSparklineView: NSView {
                 fillCurvePath: downloadPaths.fill,
                 strokePath: downloadPaths.stroke,
                 coords: downloadCoords,
-                midY: midY,
-                outerY: midY - halfHeight,
+                axisY: downAxisY,
+                outerY: downAxisY - channelHeight,
                 color: downloadColor,
                 isDark: isDark,
                 in: ctx
@@ -693,20 +701,20 @@ private final class WaveSparklineView: NSView {
         applyLeftPlotFade(in: ctx, plotLeft: plotLeft, plotRight: plotRight)
         ctx.endTransparencyLayer()
 
-        // Pass 2: Reference line + anchor dots (outside left-fade and right-dim layers)
+        // Pass 2: Reference line + unclipped full-circle anchor dots (outside left-fade and right-dim layers)
         if let scrub = activeScrub {
             let scrubX = scrub.x
             let upY = hasUploadActivity
                 ? evaluateSplineY(coords: uploadCoords, slopes: uploadSlopes, atX: scrubX)
-                : midY
+                : upAxisY
             let downY = hasDownloadActivity
                 ? evaluateSplineY(coords: downloadCoords, slopes: downloadSlopes, atX: scrubX)
-                : midY
+                : downAxisY
 
-            let upOffAxis = (upY - midY) > Self.offAxisEpsilon
-            let downOffAxis = (midY - downY) > Self.offAxisEpsilon
+            let upOffAxis = (upY - upAxisY) > Self.offAxisEpsilon
+            let downOffAxis = (downAxisY - downY) > Self.offAxisEpsilon
 
-            // Reference line first: connects U and D at cursor x
+            // Reference line first: always connects D -> U across the 8 pt center gap (cleanly linking the anchor pair)
             if abs(upY - downY) > Self.offAxisEpsilon {
                 let alignedX = alignedHairlineCoordinate(scrubX, lineWidth: Self.referenceLineWidth, in: ctx)
                 ctx.saveGState()
@@ -719,29 +727,28 @@ private final class WaveSparklineView: NSView {
                 ctx.restoreGState()
             }
 
-            // Anchor dots second: dual off-axis splits cleanly at the midpoint between U and D
-            if upOffAxis && downOffAxis {
-                let rawMidpointY = (upY + downY) * 0.5
-                let pixelScale = max(1.0, abs(ctx.convertToDeviceSpace(CGSize(width: 1.0, height: 1.0)).height))
-                let splitY = (rawMidpointY * pixelScale).rounded() / pixelScale
-
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: splitY, width: bounds.width, height: max(0, bounds.height - splitY)))
+            // Anchor dots second: each channel independently shows a full colored dot when active
+            // or a quieter smaller gray dot on its own baseline when zero (zero popping or clipping).
+            let idleDotColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.45 : 0.35)
+            if upOffAxis {
                 drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
-                ctx.restoreGState()
+            } else {
+                drawCrispAnchorDot(
+                    at: CGPoint(x: scrubX, y: upAxisY),
+                    color: idleDotColor,
+                    outerRadius: 2.6,
+                    innerRadius: 1.6,
+                    isDark: isDark,
+                    in: ctx
+                )
+            }
 
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: bounds.width, height: max(0, splitY)))
-                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
-                ctx.restoreGState()
-            } else if upOffAxis {
-                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
-            } else if downOffAxis {
+            if downOffAxis {
                 drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
             } else {
                 drawCrispAnchorDot(
-                    at: CGPoint(x: scrubX, y: midY),
-                    color: NSColor.labelColor.withAlphaComponent(isDark ? 0.45 : 0.35),
+                    at: CGPoint(x: scrubX, y: downAxisY),
+                    color: idleDotColor,
                     outerRadius: 2.6,
                     innerRadius: 1.6,
                     isDark: isDark,
@@ -755,7 +762,7 @@ private final class WaveSparklineView: NSView {
         heightsPt: [Double],
         plotLeft: CGFloat,
         stepX: CGFloat,
-        midY: CGFloat,
+        axisY: CGFloat,
         direction: CGFloat,
         heightScale: CGFloat
     ) -> [CGPoint] {
@@ -763,25 +770,41 @@ private final class WaveSparklineView: NSView {
         coords.reserveCapacity(heightsPt.count)
         for idx in 0..<heightsPt.count {
             let x = plotLeft + CGFloat(idx) * stepX
-            let y = midY + direction * CGFloat(heightsPt[idx]) * heightScale
+            let y = axisY + direction * CGFloat(heightsPt[idx]) * heightScale
             coords.append(CGPoint(x: x, y: y))
         }
         return coords
     }
 
-    private func alignedHairlineCoordinate(_ value: CGFloat, lineWidth: CGFloat, in ctx: CGContext) -> CGFloat {
+    private func alignedHairlineCoordinate(
+        _ value: CGFloat,
+        lineWidth: CGFloat,
+        bias: Int = 1,
+        in ctx: CGContext
+    ) -> CGFloat {
         let scale = max(1.0, abs(ctx.convertToDeviceSpace(CGSize(width: 1.0, height: 1.0)).height))
         let pixelWidth = (lineWidth * scale).rounded()
         if Int(pixelWidth) % 2 == 1 {
+            if bias < 0 {
+                return (ceil(value * scale) - 0.5) / scale
+            }
             return (floor(value * scale) + 0.5) / scale
         }
         return (value * scale).rounded() / scale
     }
 
-    private func drawCenterAxis(plotLeft: CGFloat, plotRight: CGFloat, midY: CGFloat, in ctx: CGContext) {
+    private func drawBaselines(
+        plotLeft: CGFloat,
+        plotRight: CGFloat,
+        upAxisY: CGFloat,
+        downAxisY: CGFloat,
+        in ctx: CGContext
+    ) {
         ctx.saveGState()
-        ctx.move(to: CGPoint(x: plotLeft, y: midY))
-        ctx.addLine(to: CGPoint(x: plotRight, y: midY))
+        ctx.move(to: CGPoint(x: plotLeft, y: upAxisY))
+        ctx.addLine(to: CGPoint(x: plotRight, y: upAxisY))
+        ctx.move(to: CGPoint(x: plotLeft, y: downAxisY))
+        ctx.addLine(to: CGPoint(x: plotRight, y: downAxisY))
         ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(Self.axisAlpha).cgColor)
         ctx.setLineWidth(Self.axisLineWidth)
         ctx.setLineCap(.butt)
@@ -795,7 +818,7 @@ private final class WaveSparklineView: NSView {
         fillCurvePath: CGMutablePath,
         strokePath: CGMutablePath,
         coords: [CGPoint],
-        midY: CGFloat,
+        axisY: CGFloat,
         outerY: CGFloat,
         color: NSColor,
         isDark: Bool,
@@ -805,7 +828,7 @@ private final class WaveSparklineView: NSView {
         drawMirrorWaveFill(
             curvePath: fillCurvePath,
             coords: coords,
-            axisY: midY,
+            axisY: axisY,
             outerY: outerY,
             color: color,
             in: ctx
@@ -1231,6 +1254,12 @@ private final class NetworkIdentityRowView: NSView {
     private var copiedResetGeneration: UInt64 = 0
 
     private static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11.0, weight: .medium)
+    /// Shared trailing geometry so `layout()` icon placement and `draw(_:)` text truncation stay locked together.
+    private static let copyIconSize: CGFloat = 12.0
+    private static let copyIconTrailingInset: CGFloat = 5.0
+    private static let copyIconLeadingGap: CGFloat = 5.0
+    private static let trailingTextPadding: CGFloat = 6.0
+    private static let reservedCopyTrailingWidth: CGFloat = copyIconTrailingInset + copyIconSize + copyIconLeadingGap
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1245,12 +1274,11 @@ private final class NetworkIdentityRowView: NSView {
 
     override func layout() {
         super.layout()
-        let iconSize: CGFloat = 12.0
         copyIconView.frame = NSRect(
-            x: bounds.width - 5.0 - iconSize,
-            y: (bounds.height - iconSize) * 0.5,
-            width: iconSize,
-            height: iconSize
+            x: bounds.width - Self.copyIconTrailingInset - Self.copyIconSize,
+            y: (bounds.height - Self.copyIconSize) * 0.5,
+            width: Self.copyIconSize,
+            height: Self.copyIconSize
         )
     }
 
@@ -1366,7 +1394,6 @@ private final class NetworkIdentityRowView: NSView {
 
         let midY = bounds.height * 0.5
         let leftPad: CGFloat = 5.5
-        let rightPad: CGFloat = 6.0
 
         // Monochrome native SF Symbol (wifi / network / wifi.slash) — zero neon traffic-light green
         let symbolName: String
@@ -1395,7 +1422,7 @@ private final class NetworkIdentityRowView: NSView {
             tinted.draw(in: drawRect)
         }
 
-        let rightEdge = canCopyIP ? (bounds.width - rightPad - 16.0) : (bounds.width - rightPad)
+        let rightEdge = bounds.width - (canCopyIP ? Self.reservedCopyTrailingWidth : Self.trailingTextPadding)
 
         // Left text: Interface + LAN IPv4
         let textX = leftPad + iconSlotWidth + 5.5
@@ -1494,18 +1521,25 @@ private final class NetworkIdentityRowView: NSView {
     }
 }
 
-/// Native NSMenu top header: compact, borderless symmetric mirror wave with interactive scrubbing inspection and monochrome SF Symbol IP copy.
+/// Native NSMenu top header: compact, borderless dual-baseline mirror wave with interactive scrubbing inspection and monochrome SF Symbol IP copy.
 final class MenuHeaderView: NSView {
-    /// Effective vertical plot height for the mirrored sparkline (`36 pt` upload + `36 pt` download).
-    static let sparklinePlotHeight: CGFloat = 72.0
+    /// Effective vertical plot height for the dual-baseline sparkline (`36 pt` upload + `8 pt` center gap + `36 pt` download).
+    static let sparklineCenterGap: CGFloat = WaveSparklineView.centerAxisGap
+    static let sparklinePlotHeight: CGFloat = CGFloat(WaveSparklineScale.referencePlotHeight) + sparklineCenterGap
+    /// Uniform 8 pt breathing rhythm between identity row, plot area, center gap, and top strip (`2 × 4 pt` horizontal pitch).
+    private static let visualSectionGap: CGFloat = 8.0
+    private static let sparklineViewVerticalGap: CGFloat = visualSectionGap - WaveSparklineView.plotVerticalInset
     private static let sparklineViewHeight: CGFloat = sparklinePlotHeight + WaveSparklineView.plotVerticalInset * 2.0
-    private static let identityRowY: CGFloat = 2.0
+    private static let outerVerticalMargin: CGFloat = 3.0
+    private static let identityRowY: CGFloat = outerVerticalMargin
     private static let identityRowHeight: CGFloat = 22.0
-    private static let sparklineY: CGFloat = 26.0
-    private static let topStripY: CGFloat = sparklineY + sparklineViewHeight + 3.0
+    private static let sparklineY: CGFloat = identityRowY + identityRowHeight + sparklineViewVerticalGap
+    private static let topStripY: CGFloat = sparklineY + sparklineViewHeight + sparklineViewVerticalGap
     private static let topStripHeight: CGFloat = 16.0
+    private static let textHorizontalInset: CGFloat = 14.0
+    private static let identityRowHorizontalBleed: CGFloat = 6.0
 
-    static let defaultSize = NSSize(width: 256, height: topStripY + topStripHeight + 3.0)
+    static let defaultSize = NSSize(width: 256, height: topStripY + topStripHeight + outerVerticalMargin)
 
     private let topStrip = TopStatusStripView()
     private let sparklineView = WaveSparklineView()
@@ -1528,26 +1562,26 @@ final class MenuHeaderView: NSView {
     }
 
     private func layoutSubviews() {
-        let textInset: CGFloat = 14.0
-        let contentWidth = max(120.0, bounds.width - textInset * 2.0)
+        let contentWidth = max(120.0, bounds.width - Self.textHorizontalInset * 2.0)
+        let sparklineInsetX = WaveSparklineView.plotHorizontalInset
 
-        // 256x130 header rhythm: 246x82 sparkline with uniform 5pt insets yields exact 236x72 plot area
-        // (4.0pt pitch across 60 points, integer centerline at y=41pt, 36pt symmetric half-height per channel)
-        // while keeping edge anchor dots and drop shadows 100% unclipped.
+        // 256x140 ergonomic vertical rhythm: 3 outer · 22 identity · 8 gap · 36 download · 8 gap · 36 upload · 8 gap · 16 topStrip · 3 outer.
+        // 246x90 sparkline with uniform 5pt insets yields exact 236x80 plot area (4.0pt horizontal pitch across 60 points,
+        // pixel-symmetric twin baselines at centerY +/- 4.25pt on 2x Retina) while keeping edge anchor dots and shadows unclipped.
         identityRow.frame = NSRect(
-            x: textInset - 6.0,
+            x: Self.textHorizontalInset - Self.identityRowHorizontalBleed,
             y: Self.identityRowY,
-            width: contentWidth + 12.0,
+            width: contentWidth + Self.identityRowHorizontalBleed * 2.0,
             height: Self.identityRowHeight
         )
         sparklineView.frame = NSRect(
-            x: 5.0,
+            x: sparklineInsetX,
             y: Self.sparklineY,
-            width: max(120.0, bounds.width - 10.0),
+            width: max(120.0, bounds.width - sparklineInsetX * 2.0),
             height: Self.sparklineViewHeight
         )
         topStrip.frame = NSRect(
-            x: textInset,
+            x: Self.textHorizontalInset,
             y: Self.topStripY,
             width: contentWidth,
             height: Self.topStripHeight

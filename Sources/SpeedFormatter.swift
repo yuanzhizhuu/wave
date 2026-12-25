@@ -28,6 +28,8 @@ enum SpeedFormatter {
 
     /// Sub-1 KB/s (1024 B/s) background chatter (ARP, keep-alive, mDNS) is treated as idle in both unit modes.
     static let noiseFloorBytesPerSec: Double = 1024.0
+    /// Upper clamp preventing Int64 rounding overflow on corrupted kernel counter deltas (`1 PB/s`).
+    private static let maxFormattableBytesPerSec: Double = 1e15
 
     /// Formats bytes per second into compact menu bar strings using pure Swift integer math.
     /// Standard mode preserves the exact original format (`KB/s`, `Kbps`, 1023.5 byte rollover).
@@ -38,13 +40,15 @@ enum SpeedFormatter {
         displayStyle: DisplayStyle = .standard
     ) -> String {
         let compact = (displayStyle == .compact)
-        if bytesPerSec < noiseFloorBytesPerSec {
+        guard bytesPerSec.isFinite, bytesPerSec >= noiseFloorBytesPerSec else {
             switch (mode, compact) {
             case (.bytes, false): return "0 KB/s"
             case (.bits, false): return "0 Kbps"
             case (_, true): return "0 K"
             }
         }
+
+        let safeBytesPerSec = min(bytesPerSec, maxFormattableBytesPerSec)
 
         switch mode {
         case .bytes:
@@ -56,16 +60,16 @@ enum SpeedFormatter {
             let mUnit = compact ? "M" : "MB/s"
             let gUnit = compact ? "G" : "GB/s"
 
-            if bytesPerSec < rollover * kb {
-                return "\(formatCompact(bytesPerSec / kb, allowTwoDecimals: false)) \(kUnit)"
-            } else if bytesPerSec < rollover * mb {
-                return "\(formatCompact(bytesPerSec / mb, allowTwoDecimals: true)) \(mUnit)"
+            if safeBytesPerSec < rollover * kb {
+                return "\(formatCompact(safeBytesPerSec / kb, allowTwoDecimals: false)) \(kUnit)"
+            } else if safeBytesPerSec < rollover * mb {
+                return "\(formatCompact(safeBytesPerSec / mb, allowTwoDecimals: true)) \(mUnit)"
             } else {
-                return "\(formatCompact(bytesPerSec / gb, allowTwoDecimals: true)) \(gUnit)"
+                return "\(formatCompact(safeBytesPerSec / gb, allowTwoDecimals: true)) \(gUnit)"
             }
 
         case .bits:
-            let bitsPerSec = bytesPerSec * 8.0
+            let bitsPerSec = safeBytesPerSec * 8.0
             let kb = 1000.0
             let mb = kb * 1000.0
             let gb = mb * 1000.0

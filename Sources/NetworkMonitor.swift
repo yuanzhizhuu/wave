@@ -7,11 +7,6 @@ struct PhysicalInterfaceInfo: Equatable {
     let bsdName: String
     let displayName: String
     let isWiFi: Bool
-
-    /// Clean label with BSD name, guaranteed never to duplicate "(enX) (enX)".
-    var labeledName: String {
-        "\(displayName) (\(bsdName))"
-    }
 }
 
 struct PhysicalInterfaceStatus: Equatable {
@@ -55,6 +50,7 @@ final class NetworkMonitor {
     private var physicalNameToIndex: [String: UInt32] = [:]
     private var connectedBSDNames: Set<String> = []
     private var interfaceIPv4: [String: String] = [:]
+    private var primaryBSDName: String?
     private var lastActivePhysicalBSDName: String?
     private var sysctlBuffer: [UInt8] = []
     private var pathMonitor: NWPathMonitor?
@@ -97,11 +93,15 @@ final class NetworkMonitor {
             monitor.handleDynamicStoreChange(changedKeys: keys)
         }
         if let store = SCDynamicStoreCreate(nil, "com.wave.monitor" as CFString, callback, &context) {
+            let globalKeys = [
+                "State:/Network/Global/IPv4",
+                "State:/Network/Global/IPv6"
+            ] as CFArray
             let patterns = [
                 "State:/Network/Interface/.*/IPv4",
                 "State:/Network/Interface/.*/IPv6"
             ] as CFArray
-            SCDynamicStoreSetNotificationKeys(store, nil, patterns)
+            SCDynamicStoreSetNotificationKeys(store, globalKeys, patterns)
             SCDynamicStoreSetDispatchQueue(store, queue)
             dynamicStore = store
         }
@@ -127,13 +127,20 @@ final class NetworkMonitor {
     private static func isIgnoredVirtualBSDName(_ bsdName: String) -> Bool {
         bsdName.hasPrefix("bridge") ||
         bsdName.hasPrefix("utun") ||
+        bsdName.hasPrefix("tun") ||
+        bsdName.hasPrefix("tap") ||
         bsdName.hasPrefix("lo") ||
         bsdName.hasPrefix("awdl") ||
         bsdName.hasPrefix("llw") ||
+        bsdName.hasPrefix("nan") ||
         bsdName.hasPrefix("ap") ||
         bsdName.hasPrefix("anpi") ||
         bsdName.hasPrefix("feth") ||
         bsdName.hasPrefix("vmenet") ||
+        bsdName.hasPrefix("vlan") ||
+        bsdName.hasPrefix("bond") ||
+        bsdName.hasPrefix("pktap") ||
+        bsdName.hasPrefix("iptap") ||
         bsdName.hasPrefix("gif") ||
         bsdName.hasPrefix("stf") ||
         bsdName.hasPrefix("ipsec") ||
@@ -146,6 +153,7 @@ final class NetworkMonitor {
 
         for key in changedKeys {
             // Expected format: "State:/Network/Interface/<bsdName>/IPv4" or ".../IPv6"
+            guard key.hasPrefix("State:/Network/Interface/") else { continue }
             let parts = key.split(separator: "/")
             guard parts.count >= 4 else { continue }
             let bsdName = String(parts[3])
@@ -179,7 +187,8 @@ final class NetworkMonitor {
                 let isPhysicalType =
                     CFEqual(type, kSCNetworkInterfaceTypeIEEE80211) ||
                     CFEqual(type, kSCNetworkInterfaceTypeEthernet) ||
-                    CFEqual(type, kSCNetworkInterfaceTypeWWAN)
+                    CFEqual(type, kSCNetworkInterfaceTypeWWAN) ||
+                    CFEqual(type, kSCNetworkInterfaceTypeBluetooth)
 
                 guard isPhysicalType else { continue }
 
@@ -211,7 +220,7 @@ final class NetworkMonitor {
             }
         }
 
-        cachedPhysicalInterfaces = result
+        cachedPhysicalInterfaces = Self.sortInterfacesNaturally(result)
 
         var indexMap: [UInt32: String] = [:]
         var nameToIndex: [String: UInt32] = [:]
@@ -266,11 +275,22 @@ final class NetworkMonitor {
         return trimmed.isEmpty ? bsdName : trimmed
     }
 
+    private static func sortInterfacesNaturally(_ interfaces: [PhysicalInterfaceInfo]) -> [PhysicalInterfaceInfo] {
+        interfaces.sorted { lhs, rhs in
+            let bsdOrder = lhs.bsdName.localizedStandardCompare(rhs.bsdName)
+            if bsdOrder != .orderedSame {
+                return bsdOrder == .orderedAscending
+            }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
     private func refreshConnectionState() {
+        let store = dynamicStore ?? SCDynamicStoreCreate(nil, "com.wave.monitor.query" as CFString, nil, nil)
         var connected: Set<String> = []
         var ipv4Map: [String: String] = [:]
         for info in cachedPhysicalInterfaces {
-            let (isConnected, ipv4) = inspectInterfaceAddresses(bsdName: info.bsdName)
+            let (isConnected, ipv4) = inspectInterfaceAddresses(bsdName: info.bsdName, using: store)
             if isConnected {
                 connected.insert(info.bsdName)
             }
@@ -280,10 +300,28 @@ final class NetworkMonitor {
         }
         connectedBSDNames = connected
         interfaceIPv4 = ipv4Map
+
+        let nextPrimary = queryPrimaryInterfaceBSDName(using: store)
+        if nextPrimary != primaryBSDName {
+            primaryBSDName = nextPrimary
+            lastActivePhysicalBSDName = nil
+        }
     }
 
-    private func inspectInterfaceAddresses(bsdName: String) -> (isConnected: Bool, ipv4: String?) {
-        guard let store = dynamicStore ?? SCDynamicStoreCreate(nil, "com.wave.monitor.query" as CFString, nil, nil) else {
+    private func queryPrimaryInterfaceBSDName(using store: SCDynamicStore?) -> String? {
+        guard let store else { return nil }
+        for key in ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] {
+            if let dict = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+               let primary = dict["PrimaryInterface"] as? String,
+               !primary.isEmpty {
+                return primary
+            }
+        }
+        return nil
+    }
+
+    private func inspectInterfaceAddresses(bsdName: String, using store: SCDynamicStore?) -> (isConnected: Bool, ipv4: String?) {
+        guard let store else {
             return (false, nil)
         }
 
@@ -335,10 +373,14 @@ final class NetworkMonitor {
             )
         }
 
-        // Prefer the physical interface that most recently carried traffic, then one with an IPv4 address.
+        // Prefer the physical interface that most recently carried above-noise-floor traffic,
+        // then macOS's default-route PrimaryInterface (when physical), then an interface with IPv4.
         let preferred: PhysicalInterfaceInfo
         if let activeBSD = lastActivePhysicalBSDName,
            let match = connected.first(where: { $0.bsdName == activeBSD }) {
+            preferred = match
+        } else if let primaryBSD = primaryBSDName,
+                  let match = connected.first(where: { $0.bsdName == primaryBSD }) {
             preferred = match
         } else if let withIPv4 = connected.first(where: { interfaceIPv4[$0.bsdName] != nil }) {
             preferred = withIPv4
@@ -371,11 +413,13 @@ final class NetworkMonitor {
     func configureInterfacesForTesting(
         _ interfaces: [PhysicalInterfaceInfo],
         connected: Set<String>,
-        ipv4: [String: String]
+        ipv4: [String: String],
+        primaryBSDName: String? = nil
     ) {
-        cachedPhysicalInterfaces = interfaces
+        cachedPhysicalInterfaces = Self.sortInterfacesNaturally(interfaces)
         connectedBSDNames = connected
         interfaceIPv4 = ipv4
+        self.primaryBSDName = primaryBSDName
         lastActivePhysicalBSDName = nil
         resetBaseline()
     }
@@ -457,7 +501,9 @@ final class NetworkMonitor {
                     dominantBSD = name
                 }
             }
-            if let dominantBSD, dominantBytes > 0 {
+            // Require above-noise-floor traffic (>= 1 KB/s) before switching the active interface indicator,
+            // preventing background ARP/mDNS chatter on a secondary interface from flickering header name/IP while idle.
+            if let dominantBSD, Double(dominantBytes) / dt >= SpeedFormatter.noiseFloorBytesPerSec {
                 lastActivePhysicalBSDName = dominantBSD
             }
         }

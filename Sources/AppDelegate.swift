@@ -58,8 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case active
         case inactiveParent
     }
-    private var menuTitleParts: [ObjectIdentifier: (label: String, accessory: MenuItemAccessory)] = [:]
+    private var menuTitleParts: [ObjectIdentifier: (label: String, accessory: MenuItemAccessory, isMuted: Bool)] = [:]
     private var highlightedItemsByMenu: [ObjectIdentifier: NSMenuItem] = [:]
+    /// Tracks open submenus the pointer has already entered so moving onto a separator or blank space
+    /// (`willHighlight(nil)`) never mistakenly flips the grey inactive-parent row back to blue-pill white text.
+    private var enteredSubmenus: Set<ObjectIdentifier> = []
 
     private let settings = SettingsStore()
     private let monitor = NetworkMonitor()
@@ -298,31 +301,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func styledMenuTitle(
         label: String,
         accessory: MenuItemAccessory,
-        highlightState: MenuItemHighlightState = .normal
+        highlightState: MenuItemHighlightState = .normal,
+        isMuted: Bool = false
     ) -> NSAttributedString {
-        // Omit foregroundColor on main label so AppKit automatically adapts it across normal, blue active, and grey inactive-parent pills.
-        let result = NSMutableAttributedString(
-            string: label,
-            attributes: [
-                .font: NSFont.menuFont(ofSize: 13)
-            ]
-        )
+        // Omit foregroundColor on normal primary labels so AppKit automatically adapts them across normal, blue active, and grey inactive-parent pills.
+        var labelAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.menuFont(ofSize: 13)
+        ]
+        if isMuted {
+            labelAttributes[.foregroundColor] = (highlightState == .active)
+                ? NSColor.selectedMenuItemTextColor
+                : NSColor.secondaryLabelColor
+        }
+        let result = NSMutableAttributedString(string: label, attributes: labelAttributes)
         switch accessory {
         case .text(let value, let emphasis):
             let valueColor: NSColor
             switch highlightState {
             case .normal:
-                valueColor = (emphasis == .secondary) ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+                valueColor = (emphasis == .secondary && !isMuted) ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
             case .active:
                 valueColor = NSColor.selectedMenuItemTextColor.withAlphaComponent(0.78)
             case .inactiveParent:
-                valueColor = NSColor.secondaryLabelColor
+                valueColor = isMuted ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor
             }
             result.append(
                 NSAttributedString(
                     string: "  \(value)",
                     attributes: [
-                        .font: NSFont.menuFont(ofSize: 12),
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
                         .foregroundColor: valueColor
                     ]
                 )
@@ -371,8 +378,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func highlightState(for item: NSMenuItem) -> MenuItemHighlightState {
         guard item.isEnabled, let parentMenu = item.menu else { return .normal }
         guard highlightedItemsByMenu[ObjectIdentifier(parentMenu)] === item else { return .normal }
-        if let submenu = item.submenu, highlightedItemsByMenu[ObjectIdentifier(submenu)] != nil {
-            return .inactiveParent
+        if let submenu = item.submenu {
+            let submenuID = ObjectIdentifier(submenu)
+            if highlightedItemsByMenu[submenuID] != nil || enteredSubmenus.contains(submenuID) {
+                return .inactiveParent
+            }
         }
         return .active
     }
@@ -386,8 +396,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.attributedTitle = styledMenuTitle(
                 label: parts.label,
                 accessory: parts.accessory,
-                highlightState: state
+                highlightState: state,
+                isMuted: parts.isMuted
             )
+        }
+    }
+
+    private func clearMenuTitleParts(in menu: NSMenu) {
+        let menuID = ObjectIdentifier(menu)
+        highlightedItemsByMenu.removeValue(forKey: menuID)
+        enteredSubmenus.remove(menuID)
+        for item in menu.items {
+            menuTitleParts.removeValue(forKey: ObjectIdentifier(item))
+            if let submenu = item.submenu {
+                clearMenuTitleParts(in: submenu)
+            }
         }
     }
 
@@ -395,11 +418,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         to item: NSMenuItem,
         label: String,
         value: String,
-        emphasis: MenuAccessoryEmphasis = .subtle
+        emphasis: MenuAccessoryEmphasis = .subtle,
+        isMuted: Bool = false
     ) {
         let accessory = MenuItemAccessory.text(value, emphasis: emphasis)
-        menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
-        item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
+        menuTitleParts[ObjectIdentifier(item)] = (label, accessory, isMuted)
+        item.attributedTitle = styledMenuTitle(
+            label: label,
+            accessory: accessory,
+            highlightState: highlightState(for: item),
+            isMuted: isMuted
+        )
     }
 
     private func applyArrowPreviewMenuTitle(
@@ -408,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         style: ArrowStyle
     ) {
         let accessory = MenuItemAccessory.arrowPreview(style)
-        menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
+        menuTitleParts[ObjectIdentifier(item)] = (label, accessory, false)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
 
@@ -417,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         label: String
     ) {
         let accessory = MenuItemAccessory.wavePreview
-        menuTitleParts[ObjectIdentifier(item)] = (label, accessory)
+        menuTitleParts[ObjectIdentifier(item)] = (label, accessory, false)
         item.attributedTitle = styledMenuTitle(label: label, accessory: accessory, highlightState: highlightState(for: item))
     }
 
@@ -496,9 +525,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshUpdateMenuItemOnMain()
     }
 
-    private static func makeStatusDotImage(color: NSColor?, canvasSize: NSSize = NSSize(width: 10, height: 12), dotSize: CGFloat = 6.5) -> NSImage {
+    private static func makeStatusDotImage(color: NSColor, canvasSize: NSSize = NSSize(width: 12, height: 12), dotSize: CGFloat = 6.5) -> NSImage {
         let image = NSImage(size: canvasSize, flipped: false) { _ in
-            guard let color else { return true }
             let rect = NSRect(
                 x: (canvasSize.width - dotSize) * 0.5,
                 y: (canvasSize.height - dotSize) * 0.5,
@@ -513,20 +541,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return image
     }
 
-    private static let updateDotImage: NSImage = makeStatusDotImage(
-        color: .systemBlue,
-        canvasSize: NSSize(width: 12, height: 12),
-        dotSize: 6.5
-    )
-    private static let highlightedUpdateDotImage: NSImage = makeStatusDotImage(
-        color: NSColor.white.withAlphaComponent(0.92),
-        canvasSize: NSSize(width: 12, height: 12),
-        dotSize: 6.5
-    )
-
-    private static let connectedDotImage: NSImage = makeStatusDotImage(color: .systemGreen)
-    private static let disconnectedDotImage: NSImage = makeStatusDotImage(color: .tertiaryLabelColor)
-    private static let emptyDotSpacerImage: NSImage = makeStatusDotImage(color: nil)
+    private static let updateDotImage: NSImage = makeStatusDotImage(color: .systemBlue)
+    private static let highlightedUpdateDotImage: NSImage = makeStatusDotImage(color: NSColor.white.withAlphaComponent(0.92))
 
     private func updateCheckUpdatesDotHighlight(_ highlighted: Bool) {
         guard checkUpdatesItem.state == .on else { return }
@@ -573,57 +589,119 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastBuiltScopeInterfaces = allInterfaces
         lastBuiltScopeSelection = selected
 
+        clearMenuTitleParts(in: scopeSubmenu)
         scopeSubmenu.removeAllItems()
 
         let autoItem = NSMenuItem(
-            title: L("settings.interface_auto"),
+            title: "",
             action: #selector(selectInterfaceScope(_:)),
             keyEquivalent: ""
         )
         autoItem.target = self
         autoItem.representedObject = ""
         autoItem.state = selected.isEmpty ? .on : .off
-        autoItem.image = Self.emptyDotSpacerImage
-        if #available(macOS 27.0, *) {
-            autoItem.preferredImageVisibility = .visible
-        }
+        applyMenuTitle(
+            to: autoItem,
+            label: L("settings.interface_auto_short"),
+            value: L("settings.interface_auto_detail")
+        )
         scopeSubmenu.addItem(autoItem)
 
-        if !allInterfaces.isEmpty {
+        let connectedInterfaces = allInterfaces.filter(\.isConnected)
+        let selectedDisconnected = allInterfaces.first(where: { !$0.isConnected && $0.info.bsdName == selected })
+        let otherDisconnected = allInterfaces.filter { !$0.isConnected && $0.info.bsdName != selected }
+        let isSelectedMissing = !selected.isEmpty && !allInterfaces.contains(where: { $0.info.bsdName == selected })
+
+        if !connectedInterfaces.isEmpty || selectedDisconnected != nil || isSelectedMissing {
             scopeSubmenu.addItem(NSMenuItem.separator())
         }
 
-        for status in allInterfaces {
+        for status in connectedInterfaces {
             let item = NSMenuItem(
-                title: status.info.labeledName,
+                title: "",
                 action: #selector(selectInterfaceScope(_:)),
                 keyEquivalent: ""
             )
             item.target = self
             item.representedObject = status.info.bsdName
             item.state = (selected == status.info.bsdName) ? .on : .off
-            item.image = status.isConnected ? Self.connectedDotImage : Self.disconnectedDotImage
-            if #available(macOS 27.0, *) {
-                item.preferredImageVisibility = .visible
-            }
+            applyMenuTitle(
+                to: item,
+                label: status.info.displayName,
+                value: status.info.bsdName
+            )
             scopeSubmenu.addItem(item)
         }
 
-        if !selected.isEmpty, !allInterfaces.contains(where: { $0.info.bsdName == selected }) {
-            scopeSubmenu.addItem(NSMenuItem.separator())
+        // Keep a manually selected interface visible at top level even while disconnected so the active checkmark is never hidden.
+        if let selectedDisconnected {
+            let item = NSMenuItem(
+                title: "",
+                action: #selector(selectInterfaceScope(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = selectedDisconnected.info.bsdName
+            item.state = .on
+            applyMenuTitle(
+                to: item,
+                label: selectedDisconnected.info.displayName,
+                value: "\(selectedDisconnected.info.bsdName) · \(L("settings.interface_disconnected"))",
+                isMuted: true
+            )
+            scopeSubmenu.addItem(item)
+        } else if isSelectedMissing {
             let missingItem = NSMenuItem(
-                title: "\(selected) · \(L("status.not_found"))",
+                title: "",
                 action: nil,
                 keyEquivalent: ""
             )
             missingItem.state = .on
             missingItem.isEnabled = false
-            missingItem.image = Self.disconnectedDotImage
-            if #available(macOS 27.0, *) {
-                missingItem.preferredImageVisibility = .visible
-            }
+            applyMenuTitle(
+                to: missingItem,
+                label: selected,
+                value: L("status.not_found"),
+                isMuted: true
+            )
             scopeSubmenu.addItem(missingItem)
         }
+
+        if !otherDisconnected.isEmpty {
+            scopeSubmenu.addItem(NSMenuItem.separator())
+
+            let disconnectedSubmenu = NSMenu()
+            disconnectedSubmenu.autoenablesItems = false
+            for status in otherDisconnected {
+                let item = NSMenuItem(
+                    title: "",
+                    action: #selector(selectInterfaceScope(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = status.info.bsdName
+                item.state = .off
+                applyMenuTitle(
+                    to: item,
+                    label: status.info.displayName,
+                    value: status.info.bsdName,
+                    isMuted: true
+                )
+                disconnectedSubmenu.addItem(item)
+            }
+
+            let disconnectedRoot = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            disconnectedRoot.submenu = disconnectedSubmenu
+            applyMenuTitle(
+                to: disconnectedRoot,
+                label: L("settings.interface_disconnected"),
+                value: "\(otherDisconnected.count)",
+                isMuted: true
+            )
+            scopeSubmenu.addItem(disconnectedRoot)
+        }
+
+        bindSubmenuDelegates(in: scopeSubmenu)
     }
 
     // MARK: - System Lifecycle
@@ -634,6 +712,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nc.addObserver(self, selector: #selector(handleSystemWake), name: NSWorkspace.didWakeNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleDisplaySleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleDisplayWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
     }
 
     // MARK: - Background Monitor Queue
@@ -818,37 +902,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastUploadRate = uploadRate
         lastDownloadRate = downloadRate
         speedHistory.append(upload: uploadRate, download: downloadRate)
-
-        let nextSnapshot = makeRenderSnapshotOnMonitorQueue(
-            uploadRate: uploadRate,
-            downloadRate: downloadRate,
-            isOffline: sample.networkInfo.isOffline
-        )
-
-        let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
-        let generation = monitorConfig.menuOpenGeneration
-        let statusChanged = (nextSnapshot != lastRenderedSnapshot)
-        if statusChanged {
-            lastRenderedSnapshot = nextSnapshot
-        }
-
-        // Zero main-thread wakeups when displayed text is unchanged and menu is closed.
-        guard statusChanged || headerSnapshot != nil else {
-            return
-        }
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if statusChanged {
-                self.applyRenderSnapshotOnMain(nextSnapshot)
-            }
-            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
-                self.menuHeaderView.update(snapshot: headerSnapshot)
-            }
-        }
+        publishCurrentRatesOnMonitorQueue()
     }
 
     private func rerenderLastRatesOnMonitorQueue() {
+        publishCurrentRatesOnMonitorQueue()
+    }
+
+    private func resetDisplayedRatesOnMonitorQueue(networkInfo: ActiveNetworkInfo? = nil) {
+        lastUploadRate = 0
+        lastDownloadRate = 0
+        lastNetworkInfo = networkInfo ?? monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
+        publishCurrentRatesOnMonitorQueue()
+    }
+
+    /// Single render-dispatch path from `monitorQueue` to the main thread with snapshot deduplication
+    /// and menu-open generation gating (zero main-thread wakeups when status text is unchanged and menu is closed).
+    private func publishCurrentRatesOnMonitorQueue() {
         let snapshot = makeRenderSnapshotOnMonitorQueue(
             uploadRate: lastUploadRate,
             downloadRate: lastDownloadRate,
@@ -861,33 +931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
         let generation = monitorConfig.menuOpenGeneration
         guard statusChanged || headerSnapshot != nil else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if statusChanged {
-                self.applyRenderSnapshotOnMain(snapshot)
-            }
-            if let headerSnapshot, self.isMainMenuOpenOnMain, self.menuOpenGenerationOnMain == generation {
-                self.menuHeaderView.update(snapshot: headerSnapshot)
-            }
-        }
-    }
 
-    private func resetDisplayedRatesOnMonitorQueue(networkInfo: ActiveNetworkInfo? = nil) {
-        lastUploadRate = 0
-        lastDownloadRate = 0
-        lastNetworkInfo = networkInfo ?? monitor.activeNetworkInfo(onlyInterfaceBSDName: monitorConfig.selectedInterfaceBSDName)
-        let snapshot = makeRenderSnapshotOnMonitorQueue(
-            uploadRate: 0,
-            downloadRate: 0,
-            isOffline: lastNetworkInfo.isOffline
-        )
-        let statusChanged = (snapshot != lastRenderedSnapshot)
-        if statusChanged {
-            lastRenderedSnapshot = snapshot
-        }
-        let headerSnapshot = monitorConfig.isMenuOpen ? makeMenuHeaderSnapshotOnMonitorQueue() : nil
-        let generation = monitorConfig.menuOpenGeneration
-        guard statusChanged || headerSnapshot != nil else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if statusChanged {
@@ -939,6 +983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func clearHighlight(for menu: NSMenu) {
         let key = ObjectIdentifier(menu)
+        enteredSubmenus.remove(key)
         if let previous = highlightedItemsByMenu.removeValue(forKey: key) {
             refreshMenuItemHighlightAppearance(previous)
         }
@@ -993,17 +1038,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let openGeneration = menuOpenGenerationOnMain
 
         // Apply latest in-memory history synchronously before AppKit draws frame 1 (zero stale-frame flash).
-        let immediateSnapshot: MenuHeaderSnapshot = monitorQueue.sync {
+        let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
+        let (immediateSnapshot, needsWakeRecovery): (MenuHeaderSnapshot, Bool) = monitorQueue.sync {
             monitorConfig.isMenuOpen = true
             monitorConfig.menuOpenGeneration = openGeneration
-            return makeMenuHeaderSnapshotOnMonitorQueue()
+            let shouldRecover = monitorConfig.isPausedForSleep && (allDisplaysAsleep != true)
+            return (makeMenuHeaderSnapshotOnMonitorQueue(), shouldRecover)
         }
         menuHeaderView.update(snapshot: immediateSnapshot)
 
         monitorQueue.async { [weak self] in
             guard let self else { return }
             let previousInfo = self.lastNetworkInfo
-            self.monitor.refreshPhysicalInterfaces()
+            if needsWakeRecovery && self.monitorConfig.isPausedForSleep {
+                self.monitorConfig.isSystemAsleep = false
+                self.monitorConfig.isDisplayAsleep = false
+                self.resumeFromSleepOnMonitorQueue()
+            } else {
+                self.monitor.refreshPhysicalInterfaces()
+            }
             let updatedInfo = self.monitor.activeNetworkInfo(
                 onlyInterfaceBSDName: self.monitorConfig.selectedInterfaceBSDName
             )
@@ -1028,6 +1081,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if let item {
             highlightedItemsByMenu[key] = item
+            enteredSubmenus.insert(key)
+            if let childSubmenu = item.submenu {
+                enteredSubmenus.remove(ObjectIdentifier(childSubmenu))
+            }
         } else {
             highlightedItemsByMenu.removeValue(forKey: key)
         }
@@ -1180,7 +1237,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return nil
         }
         guard displayCount > 0 else {
-            return true
+            // Treat 0 online displays (headless Mac or external monitor mid-handshake during wake)
+            // as unknown rather than asleep so monitoring never locks permanently at 0 KB/s.
+            return nil
         }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
         var actualCount: UInt32 = 0
@@ -1198,6 +1257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func pauseForSleepOnMonitorQueue() {
         consecutiveSampleFailures = 0
         rescheduleTimerOnMonitorQueue()
+        monitor.stopPathMonitoring()
         resetDisplayedRatesOnMonitorQueue()
         DispatchQueue.main.async { [weak self] in
             self?.wakeUpdateWorkItem?.cancel()
@@ -1210,7 +1270,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func resumeFromSleepOnMonitorQueue() {
         consecutiveSampleFailures = 0
         speedHistory.clear()
-        monitor.refreshPhysicalInterfaces()
+        monitor.startPathMonitoring(on: monitorQueue) { [weak self] in
+            self?.handleTopologyChangeOnMonitorQueue()
+        }
         monitor.resetBaseline()
         _ = monitor.sample(
             expectedInterval: monitorConfig.refreshInterval,
@@ -1279,6 +1341,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.monitorConfig.isDisplayAsleep = false
             self.monitorConfig.isSystemAsleep = false
             if wasPaused && !self.monitorConfig.isPausedForSleep {
+                self.resumeFromSleepOnMonitorQueue()
+            }
+        }
+    }
+
+    @objc private func handleScreenParametersChanged() {
+        let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
+        monitorQueue.async { [weak self] in
+            guard let self, self.monitorConfig.isDisplayAsleep, !self.monitorConfig.isSystemAsleep else { return }
+            if allDisplaysAsleep == false {
+                self.monitorConfig.isDisplayAsleep = false
                 self.resumeFromSleepOnMonitorQueue()
             }
         }

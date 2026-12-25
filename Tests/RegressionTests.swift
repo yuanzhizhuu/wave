@@ -80,6 +80,14 @@ private func testSpeedFormatter() {
     expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bits, displayStyle: .standard), "1.00 Gbps")
     expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bytes, displayStyle: .compact), "119 M")
     expectEqual(SpeedFormatter.formatRate(125_000_000, mode: .bits, displayStyle: .compact), "1.00 G")
+
+    // Non-finite, negative, and extreme overflow inputs must never crash
+    expectEqual(SpeedFormatter.formatRate(.nan, mode: .bytes, displayStyle: .standard), "0 KB/s")
+    expectEqual(SpeedFormatter.formatRate(.infinity, mode: .bits, displayStyle: .standard), "0 Kbps")
+    expectEqual(SpeedFormatter.formatRate(-.infinity, mode: .bytes, displayStyle: .compact), "0 K")
+    expectEqual(SpeedFormatter.formatRate(-5000, mode: .bytes, displayStyle: .standard), "0 KB/s")
+    expect(SpeedFormatter.formatRate(1e30, mode: .bytes, displayStyle: .standard).hasSuffix(" GB/s"), "extreme value should clamp cleanly to GB/s")
+    expect(SpeedFormatter.formatRate(1e30, mode: .bits, displayStyle: .standard).hasSuffix(" Gbps"), "extreme value should clamp cleanly to Gbps")
 }
 
 private func testSpeedHistoryBuffer() {
@@ -116,10 +124,11 @@ private func testSpeedHistoryBuffer() {
 }
 
 private func testWaveSparklineScale() {
-    expectEqual(MenuHeaderView.sparklinePlotHeight, 72.0, "symmetric mirror plot height")
-    expectEqual(MenuHeaderView.defaultSize, NSSize(width: 256, height: 130), "header default size")
+    expectEqual(MenuHeaderView.sparklineCenterGap, 8.0, "dual-baseline center gap")
+    expectEqual(MenuHeaderView.sparklinePlotHeight, 80.0, "dual-baseline mirror plot height (36 + 8 + 36)")
+    expectEqual(MenuHeaderView.defaultSize, NSSize(width: 256, height: 140), "header default size")
     expectEqual(WaveSparklineScale.referenceHalfHeight, 36.0, "single-channel reference half-height")
-    expectEqual(WaveSparklineScale.referencePlotHeight, 72.0, "combined mirror reference plot height")
+    expectEqual(WaveSparklineScale.referencePlotHeight, 72.0, "combined dual-channel reference wave height")
 
     let kb = 1024.0
     let mb = 1024.0 * kb
@@ -348,6 +357,75 @@ private func testNetworkMonitorSampling() {
     } else {
         expect(false, "expected baselineEstablished after resetBaseline, got \(postReset)")
     }
+
+    // 10. Natural BSD sorting (en0, en1, en2, en4, en10) within connected and disconnected groups
+    let unsorted = [
+        PhysicalInterfaceInfo(bsdName: "en10", displayName: "USB Dock", isWiFi: false),
+        PhysicalInterfaceInfo(bsdName: "en2", displayName: "Ethernet Adapter", isWiFi: false),
+        PhysicalInterfaceInfo(bsdName: "en1", displayName: "Thunderbolt 1", isWiFi: false),
+        PhysicalInterfaceInfo(bsdName: "en5", displayName: "USB Ethernet", isWiFi: false),
+        PhysicalInterfaceInfo(bsdName: "en0", displayName: "Wi-Fi", isWiFi: true),
+        PhysicalInterfaceInfo(bsdName: "en4", displayName: "Thunderbolt 2", isWiFi: false)
+    ]
+    monitor.configureInterfacesForTesting(
+        unsorted,
+        connected: ["en5", "en0"],
+        ipv4: ["en0": "192.168.1.10", "en5": "192.168.1.20"],
+        primaryBSDName: "en5"
+    )
+    let orderedBSDs = monitor.currentInterfaceStatuses().map(\.info.bsdName)
+    expectEqual(orderedBSDs, ["en0", "en5", "en1", "en2", "en4", "en10"], "interfaces must be naturally sorted within connected/disconnected groups")
+
+    // 11. Idle Auto mode respects macOS PrimaryInterface (en5 over en0), and sub-noise-floor chatter does not hijack it
+    let idlePrimary = monitor.activeNetworkInfo()
+    expectEqual(idlePrimary.bsdName, "en5", "idle Auto mode should prefer macOS PrimaryInterface")
+    expectEqual(idlePrimary.localIPv4, "192.168.1.20")
+
+    let tP0 = tFilter.advanced(by: .seconds(5))
+    _ = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 1_000, outBytes: 1_000),
+            "en5": .init(inBytes: 2_000, outBytes: 2_000)
+        ],
+        at: tP0,
+        expectedInterval: 1.0
+    )
+    let subFloorSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 1_200, outBytes: 1_060), // 260 B/s (< 1 KB/s noise floor)
+            "en5": .init(inBytes: 2_000, outBytes: 2_000)
+        ],
+        at: tP0.advanced(by: .seconds(1)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = subFloorSample {
+        expectEqual(s.networkInfo.bsdName, "en5", "sub-1 KB/s chatter on Wi-Fi must not hijack PrimaryInterface")
+    } else {
+        expect(false, "expected sample on sub-noise-floor tick, got \(subFloorSample)")
+    }
+
+    let realTrafficSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 3_200, outBytes: 1_060), // 2000 B/s (>= 1 KB/s)
+            "en5": .init(inBytes: 2_000, outBytes: 2_000)
+        ],
+        at: tP0.advanced(by: .seconds(2)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = realTrafficSample {
+        expectEqual(s.networkInfo.bsdName, "en0", "real traffic >= 1 KB/s should switch active interface")
+    } else {
+        expect(false, "expected sample on real traffic tick, got \(realTrafficSample)")
+    }
+
+    // 12. Non-physical PrimaryInterface (e.g., VPN utun4) safely falls back to physical IPv4 interface
+    monitor.configureInterfacesForTesting(
+        [wifi, ethernet],
+        connected: ["en0", "en5"],
+        ipv4: ["en0": "192.168.1.10", "en5": "192.168.1.20"],
+        primaryBSDName: "utun4"
+    )
+    expectEqual(monitor.activeNetworkInfo().bsdName, "en0", "non-physical VPN PrimaryInterface must fall back to physical interface")
 }
 
 private func testUpdateCheckerVersionsAndParsing() {

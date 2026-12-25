@@ -40,8 +40,9 @@
 "arrow.triangle" = "Triangle";
 
 "settings.monitor_scope" = "Interface";
-"settings.interface_auto" = "Automatic (All Physical)";
 "settings.interface_auto_short" = "Auto";
+"settings.interface_auto_detail" = "All Physical";
+"settings.interface_disconnected" = "Disconnected";
 
 "alert.launch_at_login_title" = "Unable to Update Open at Login";
 "alert.ok" = "OK";

@@ -1,5 +1,65 @@
 import Cocoa
 
+/// Single source of truth for Liquid Glass update card & HUD pill geometry (`4 / 8 pt` spatial rhythm,
+/// exact concentric inner radius `R_inner = R_outer - padding`, and shadow clearance derived from blur radius).
+private enum UpdateWindowLayout {
+    // Card geometry & concentric corner radii
+    static let cardCompactWidth: CGFloat = 300
+    static let cardExpandedWidth: CGFloat = 332
+    static let cardCornerRadius: CGFloat = 24                  // 6 × 4 pt floating glass silhouette
+    static let cardHorizontalPadding: CGFloat = 16             // 4 × 4 pt horizontal breathing margin
+    static let cardTopPadding: CGFloat = 24                    // 6 × 4 pt optical top cushion
+    static let cardBottomPadding: CGFloat = 20                 // 5 × 4 pt bottom cushion under controls
+    static let notesCornerRadius: CGFloat = cardCornerRadius - cardHorizontalPadding // Concentric 8 pt (24 - 16)
+
+    // Vertical stack rhythm inside card (4 / 8 pt multiples)
+    static let cardIconSize: CGFloat = 52
+    static let iconToTitleGap: CGFloat = 12
+    static let titleToSubtitleGap: CGFloat = 4
+    static let subtitleToNotesGap: CGFloat = 16
+    static let notesToActionsGap: CGFloat = 16
+    static let subtitleToActionsGap: CGFloat = 20
+    static let actionsToSkipGap: CGFloat = 8
+    static let buttonRowSpacing: CGFloat = 12
+    static let buttonMinWidth: CGFloat = 96
+
+    // Notes scroll container
+    static let notesContentInsetX: CGFloat = 12
+    static let notesContentInsetY: CGFloat = 8
+    static let notesLineSpacing: CGFloat = 4
+    static let notesMinContentWidth: CGFloat = 120
+    static let notesMinHeight: CGFloat = 28
+    static let notesMaxHeight: CGFloat = 120
+    static let notesMeasureSlop: CGFloat = 4
+
+    // Skip link button
+    static let skipCornerRadius: CGFloat = 6
+    static let skipHorizontalPad: CGFloat = 16
+    static let skipVerticalPad: CGFloat = 6
+
+    // Up-to-date HUD pill
+    static let pillHeight: CGFloat = 44                        // HIG comfortable HUD pill height
+    static let pillMinWidth: CGFloat = 212
+    static let pillInitialWidth: CGFloat = 260
+    static let pillIconSize: CGFloat = 24
+    static let pillLeadingPadding: CGFloat = 12
+    static let pillTrailingPadding: CGFloat = 16               // Optical balance for text vs circular icon
+    static let pillItemSpacing: CGFloat = 8
+    static let pillTopMargin: CGFloat = 20
+
+    // Ambient shadow & motion
+    static let shadowRadius: CGFloat = 12
+    static let shadowOffsetY: CGFloat = -4
+    static let shadowInset: CGFloat = shadowRadius * 2.0       // 24 pt clearance prevents blur clipping
+    static let pillEnterOffsetY: CGFloat = 6
+    static let pillExitOffsetY: CGFloat = 4
+    static let pillEnterDuration: TimeInterval = 0.24
+    static let pillExitDuration: TimeInterval = 0.26
+    static let pillAutoDismissDelay: TimeInterval = 2.2
+    static let cardFadeDuration: TimeInterval = 0.18
+    static let opticalCenterLiftRatio: CGFloat = 0.06
+}
+
 private final class GlassCardPanel: NSPanel {
     var allowsKeyFocus: Bool = true
     var onDismissClick: (() -> Void)?
@@ -48,10 +108,10 @@ private final class AdaptiveVisualEffectView: NSVisualEffectView {
 }
 
 private final class ConcentricNotesContainerView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(cornerRadius: CGFloat = UpdateWindowLayout.notesCornerRadius) {
+        super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
     }
@@ -84,7 +144,7 @@ private final class SkipLinkButton: NSButton {
         self.action = action
         isBordered = false
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = UpdateWindowLayout.skipCornerRadius
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
         updateAppearance()
@@ -96,7 +156,10 @@ private final class SkipLinkButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: ceil(base.width) + 16, height: ceil(base.height) + 6)
+        return NSSize(
+            width: ceil(base.width) + UpdateWindowLayout.skipHorizontalPad,
+            height: ceil(base.height) + UpdateWindowLayout.skipVerticalPad
+        )
     }
 
     override func updateTrackingAreas() {
@@ -166,7 +229,7 @@ final class UpdateWindowController: NSWindowController {
 
     convenience init() {
         let panel = GlassCardPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 260, height: 44),
+            contentRect: NSRect(x: 0, y: 0, width: UpdateWindowLayout.pillInitialWidth, height: UpdateWindowLayout.pillHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -216,14 +279,14 @@ final class UpdateWindowController: NSWindowController {
             presentInteractiveCard(
                 in: panel,
                 mode: .updateAvailable(currentVersion: currentVersion, release: release),
-                width: release.notes.isEmpty ? 300 : 332,
+                width: release.notes.isEmpty ? UpdateWindowLayout.cardCompactWidth : UpdateWindowLayout.cardExpandedWidth,
                 stealFocus: stealFocus
             )
         case .error(let message):
             presentInteractiveCard(
                 in: panel,
                 mode: .error(message: message),
-                width: 300,
+                width: UpdateWindowLayout.cardCompactWidth,
                 stealFocus: stealFocus
             )
         }
@@ -231,14 +294,12 @@ final class UpdateWindowController: NSWindowController {
 
     // MARK: - 1. AirPods-Style Auto-Fading Glass Pill HUD
 
-    private static let shadowInset: CGFloat = 22
-
     private func presentUpToDatePill(in panel: GlassCardPanel, currentVersion: String, token: Int) {
         let (inner, heightConstraint) = buildPillView(currentVersion: currentVersion)
         inner.layoutSubtreeIfNeeded()
         let natural = inner.fittingSize
-        let pillHeight: CGFloat = 44
-        let pillWidth = max(210, ceil(natural.width))
+        let pillHeight = UpdateWindowLayout.pillHeight
+        let pillWidth = max(UpdateWindowLayout.pillMinWidth, ceil(natural.width))
         let cardSize = NSSize(width: pillWidth, height: pillHeight)
         heightConstraint.isActive = false
 
@@ -253,12 +314,12 @@ final class UpdateWindowController: NSWindowController {
         panel.contentView = wrapped
 
         let targetOrigin = topCenterOrigin(for: windowSize)
-        panel.setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y + 6))
+        panel.setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y + UpdateWindowLayout.pillEnterOffsetY))
         panel.alphaValue = 0
         panel.orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.24
+            ctx.duration = UpdateWindowLayout.pillEnterDuration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
             panel.animator().setFrameOrigin(targetOrigin)
@@ -268,7 +329,7 @@ final class UpdateWindowController: NSWindowController {
             self?.fadeOutAndClose(token: token)
         }
         autoDismissWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + UpdateWindowLayout.pillAutoDismissDelay, execute: workItem)
     }
 
     private func fadeOutAndClose(token: Int) {
@@ -276,10 +337,10 @@ final class UpdateWindowController: NSWindowController {
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
 
-        let exitOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y + 4)
+        let exitOrigin = NSPoint(x: panel.frame.origin.x, y: panel.frame.origin.y + UpdateWindowLayout.pillExitOffsetY)
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.26
+            ctx.duration = UpdateWindowLayout.pillExitDuration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
             panel.animator().setFrameOrigin(exitOrigin)
@@ -297,19 +358,19 @@ final class UpdateWindowController: NSWindowController {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 9
+        row.spacing = UpdateWindowLayout.pillItemSpacing
         row.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(row)
 
-        let heightConstraint = container.heightAnchor.constraint(equalToConstant: 44)
+        let heightConstraint = container.heightAnchor.constraint(equalToConstant: UpdateWindowLayout.pillHeight)
         NSLayoutConstraint.activate([
             heightConstraint,
-            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: UpdateWindowLayout.pillLeadingPadding),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -UpdateWindowLayout.pillTrailingPadding),
             row.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ])
 
-        let icon = makeAppIcon(size: 24)
+        let icon = makeAppIcon(size: UpdateWindowLayout.pillIconSize)
         row.addArrangedSubview(icon)
 
         let label = NSTextField(labelWithString: "")
@@ -341,7 +402,11 @@ final class UpdateWindowController: NSWindowController {
         let cardSize = NSSize(width: width, height: ceil(inner.fittingSize.height))
         widthConstraint.isActive = false
 
-        let (wrapped, windowSize) = wrapInLiquidGlass(inner, cardSize: cardSize, cornerRadius: 26)
+        let (wrapped, windowSize) = wrapInLiquidGlass(
+            inner,
+            cardSize: cardSize,
+            cornerRadius: UpdateWindowLayout.cardCornerRadius
+        )
 
         panel.allowsKeyFocus = stealFocus
         panel.isMovableByWindowBackground = true
@@ -360,7 +425,7 @@ final class UpdateWindowController: NSWindowController {
         }
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = UpdateWindowLayout.cardFadeDuration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
@@ -380,34 +445,37 @@ final class UpdateWindowController: NSWindowController {
         container.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 26),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -22),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -20)
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: UpdateWindowLayout.cardTopPadding),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: UpdateWindowLayout.cardHorizontalPadding),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -UpdateWindowLayout.cardHorizontalPadding),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -UpdateWindowLayout.cardBottomPadding)
         ])
 
-        let icon = makeAppIcon(size: 52)
+        let icon = makeAppIcon(size: UpdateWindowLayout.cardIconSize)
         stack.addArrangedSubview(icon)
-        stack.setCustomSpacing(12, after: icon)
+        stack.setCustomSpacing(UpdateWindowLayout.iconToTitleGap, after: icon)
 
         switch mode {
         case .updateAvailable(let currentVersion, let release):
             let title = makeTitle(L("update.window_available_title"))
             stack.addArrangedSubview(title)
-            stack.setCustomSpacing(5, after: title)
+            stack.setCustomSpacing(UpdateWindowLayout.titleToSubtitleGap, after: title)
 
             let diff = NSTextField(labelWithString: "")
             diff.attributedStringValue = makeVersionDiff(current: currentVersion, latest: release.version)
             stack.addArrangedSubview(diff)
 
             if !release.notes.isEmpty {
-                stack.setCustomSpacing(14, after: diff)
-                let notes = makeNotesView(release.notes, width: width - 44)
+                stack.setCustomSpacing(UpdateWindowLayout.subtitleToNotesGap, after: diff)
+                let notes = makeNotesView(
+                    release.notes,
+                    width: width - UpdateWindowLayout.cardHorizontalPadding * 2
+                )
                 stack.addArrangedSubview(notes)
                 notes.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-                stack.setCustomSpacing(18, after: notes)
+                stack.setCustomSpacing(UpdateWindowLayout.notesToActionsGap, after: notes)
             } else {
-                stack.setCustomSpacing(20, after: diff)
+                stack.setCustomSpacing(UpdateWindowLayout.subtitleToActionsGap, after: diff)
             }
 
             let row = makeLargeButtonRow(
@@ -415,7 +483,7 @@ final class UpdateWindowController: NSWindowController {
                 primary: makeLargeButton(title: L("update.download"), primary: true, key: "\r", action: #selector(handleDownload))
             )
             stack.addArrangedSubview(row)
-            stack.setCustomSpacing(10, after: row)
+            stack.setCustomSpacing(UpdateWindowLayout.actionsToSkipGap, after: row)
 
             let skip = SkipLinkButton(title: L("update.skip"), target: self, action: #selector(handleSkip))
             stack.addArrangedSubview(skip)
@@ -423,7 +491,7 @@ final class UpdateWindowController: NSWindowController {
         case .error(let message):
             let title = makeTitle(L("update.error_title"))
             stack.addArrangedSubview(title)
-            stack.setCustomSpacing(5, after: title)
+            stack.setCustomSpacing(UpdateWindowLayout.titleToSubtitleGap, after: title)
 
             let detail = NSTextField(wrappingLabelWithString: String(format: L("update.error_body"), message))
             detail.font = NSFont.systemFont(ofSize: 12, weight: .regular)
@@ -432,7 +500,7 @@ final class UpdateWindowController: NSWindowController {
             detail.maximumNumberOfLines = 3
             stack.addArrangedSubview(detail)
             detail.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
-            stack.setCustomSpacing(20, after: detail)
+            stack.setCustomSpacing(UpdateWindowLayout.subtitleToActionsGap, after: detail)
 
             let row = makeLargeButtonRow(
                 secondary: makeLargeButton(title: L("alert.ok"), primary: false, key: "\u{1b}", action: #selector(handleClose)),
@@ -454,7 +522,7 @@ final class UpdateWindowController: NSWindowController {
         cardSize: NSSize,
         cornerRadius: CGFloat
     ) -> (NSView, NSSize) {
-        let pad = Self.shadowInset
+        let pad = UpdateWindowLayout.shadowInset
         let windowSize = NSSize(width: cardSize.width + pad * 2, height: cardSize.height + pad * 2)
         let host = NSView(frame: NSRect(origin: .zero, size: windowSize))
         host.wantsLayer = true
@@ -474,8 +542,8 @@ final class UpdateWindowController: NSWindowController {
             shadowLayer.backgroundColor = NSColor.clear.cgColor
             shadowLayer.shadowColor = NSColor.black.cgColor
             shadowLayer.shadowOpacity = 0.22
-            shadowLayer.shadowRadius = 12
-            shadowLayer.shadowOffset = CGSize(width: 0, height: -4)
+            shadowLayer.shadowRadius = UpdateWindowLayout.shadowRadius
+            shadowLayer.shadowOffset = CGSize(width: 0, height: UpdateWindowLayout.shadowOffsetY)
             shadowLayer.shadowPath = CGPath(
                 roundedRect: cardRect,
                 cornerWidth: cornerRadius,
@@ -540,7 +608,7 @@ final class UpdateWindowController: NSWindowController {
             return NSPoint(x: 200, y: 600)
         }
         let x = visibleFrame.midX - windowSize.width * 0.5
-        let y = visibleFrame.maxY - windowSize.height + Self.shadowInset - 20
+        let y = visibleFrame.maxY - windowSize.height + UpdateWindowLayout.shadowInset - UpdateWindowLayout.pillTopMargin
         return NSPoint(x: round(x), y: round(y))
     }
 
@@ -551,7 +619,7 @@ final class UpdateWindowController: NSWindowController {
         }
         let size = window.frame.size
         let x = visibleFrame.midX - size.width * 0.5
-        let y = visibleFrame.midY - size.height * 0.5 + visibleFrame.height * 0.06
+        let y = visibleFrame.midY - size.height * 0.5 + visibleFrame.height * UpdateWindowLayout.opticalCenterLiftRatio
         window.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
     }
 
@@ -602,13 +670,13 @@ final class UpdateWindowController: NSWindowController {
     }
 
     private func makeNotesView(_ notes: String, width: CGFloat) -> NSView {
-        let horizontalInset: CGFloat = 10
-        let verticalInset: CGFloat = 9
-        let contentWidth = max(120, width - horizontalInset * 2)
+        let horizontalInset = UpdateWindowLayout.notesContentInsetX
+        let verticalInset = UpdateWindowLayout.notesContentInsetY
+        let contentWidth = max(UpdateWindowLayout.notesMinContentWidth, width - horizontalInset * 2)
 
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3.5
-        paragraph.paragraphSpacing = 3.5
+        paragraph.lineSpacing = UpdateWindowLayout.notesLineSpacing
+        paragraph.paragraphSpacing = UpdateWindowLayout.notesLineSpacing
 
         let attributed = NSAttributedString(
             string: notes,
@@ -620,10 +688,13 @@ final class UpdateWindowController: NSWindowController {
         )
 
         let bounds = attributed.boundingRect(
-            with: NSSize(width: contentWidth - 4, height: CGFloat.greatestFiniteMagnitude),
+            with: NSSize(width: contentWidth - UpdateWindowLayout.notesMeasureSlop, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let scrollHeight = min(116, max(28, ceil(bounds.height) + 4))
+        let scrollHeight = min(
+            UpdateWindowLayout.notesMaxHeight,
+            max(UpdateWindowLayout.notesMinHeight, ceil(bounds.height) + UpdateWindowLayout.notesMeasureSlop)
+        )
 
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: scrollHeight))
         textView.minSize = NSSize(width: contentWidth, height: 0)
@@ -648,7 +719,7 @@ final class UpdateWindowController: NSWindowController {
         scroll.borderType = .noBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
-        let box = ConcentricNotesContainerView()
+        let box = ConcentricNotesContainerView(cornerRadius: UpdateWindowLayout.notesCornerRadius)
         box.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(scroll)
 
@@ -666,7 +737,7 @@ final class UpdateWindowController: NSWindowController {
     private func makeLargeButtonRow(secondary: NSButton, primary: NSButton) -> NSStackView {
         let row = NSStackView(views: [secondary, primary])
         row.orientation = .horizontal
-        row.spacing = 10
+        row.spacing = UpdateWindowLayout.buttonRowSpacing
         row.alignment = .centerY
         return row
     }
@@ -680,7 +751,7 @@ final class UpdateWindowController: NSWindowController {
             btn.bezelColor = .controlAccentColor
         }
         btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: UpdateWindowLayout.buttonMinWidth).isActive = true
         return btn
     }
 

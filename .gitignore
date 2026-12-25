@@ -2,8 +2,9 @@
 build/
 dist/
 
-# Local internal design specs & notes (not synced to GitHub)
+# Local internal design specs, notes & agent guidelines (not synced to GitHub)
 notes/
+AGENTS.md
 
 # macOS metadata
 .DS_Store
