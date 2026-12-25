@@ -116,27 +116,34 @@ private func testSpeedHistoryBuffer() {
 }
 
 private func testWaveSparklineScale() {
-    let anchors: [(kbPerSec: Double, expectedPt: Double)] = [
-        (1, 0.45),
-        (10, 1.50),
-        (20, 2.75),
-        (50, 5.76),
-        (100, 8.32),
-        (500, 14.08),
-        (1024, 19.20),
-        (5120, 28.80),
-        (10240, 35.20),
-        (20480, 42.24),
-        (51200, 51.84),
-        (102400, 60.0)
+    expectEqual(MenuHeaderView.sparklinePlotHeight, 72.0, "symmetric mirror plot height")
+    expectEqual(MenuHeaderView.defaultSize, NSSize(width: 256, height: 130), "header default size")
+    expectEqual(WaveSparklineScale.referenceHalfHeight, 36.0, "single-channel reference half-height")
+    expectEqual(WaveSparklineScale.referencePlotHeight, 72.0, "combined mirror reference plot height")
+
+    let kb = 1024.0
+    let mb = 1024.0 * kb
+    let checkpoints: [(bytesPerSec: Double, expectedPt: Double, label: String)] = [
+        (1.0 * kb, 0.371573, "1 KB/s"),
+        (100.0 * kb, 9.348363, "100 KB/s"),
+        (1.0 * mb, 18.083927, "1 MB/s"),
+        (10.0 * mb, 27.026635, "10 MB/s"),
+        (100.0 * mb, 36.0, "100 MB/s"),
+        (120.0 * mb, 36.0, "120 MB/s")
     ]
 
-    for (kb, expectedPt) in anchors {
+    for (bytesPerSec, expectedPt, label) in checkpoints {
         expectNear(
-            WaveSparklineScale.heightPt(forBytesPerSec: kb * 1024.0),
+            WaveSparklineScale.heightPt(forBytesPerSec: bytesPerSec),
             expectedPt,
             tolerance: 1e-6,
-            "anchor \(kb) KB/s"
+            "checkpoint \(label)"
+        )
+        expectNear(
+            Double(WaveSparklineScale.normalizedHeight(forBytesPerSec: bytesPerSec)),
+            expectedPt / WaveSparklineScale.referenceHalfHeight,
+            tolerance: 1e-6,
+            "normalized \(label)"
         )
     }
 
@@ -146,24 +153,19 @@ private func testWaveSparklineScale() {
     expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: -100), 0)
     expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: .nan), 0)
     expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: .infinity), 0)
+    expectEqual(WaveSparklineScale.heightPt(forBytesPerSec: -.infinity), 0)
+    expectEqual(WaveSparklineScale.normalizedHeight(forBytesPerSec: 1023.9), 0)
 
-    // Strict monotonicity from 1 KB/s up to 1 GB/s and asymptotic ceiling <= 64 pt
+    // Monotonicity from 1 KB/s up to 1 GB/s and hard ceiling at 36 pt half-height
     var prevHeight = 0.0
     var speedKB = 1.0
     while speedKB <= 1_048_576.0 {
-        let h = WaveSparklineScale.heightPt(forBytesPerSec: speedKB * 1024.0)
+        let h = WaveSparklineScale.heightPt(forBytesPerSec: speedKB * kb)
         expect(h >= prevHeight, "scale must be monotonic at \(speedKB) KB/s")
-        expect(h <= WaveSparklineScale.referencePlotHeight, "height must stay within plot ceiling")
+        expect(h <= WaveSparklineScale.referenceHalfHeight, "height must stay within half-height ceiling")
         prevHeight = h
         speedKB *= 1.35
     }
-
-    // Bilateral smoothing must strictly lock true zeros even between high peaks
-    let rawHeights = [40.0, 42.0, 0.0, 45.0, 44.0]
-    let smoothed = WaveSparklineScale.bilateralSmoothHeightsPt(rawHeights)
-    expectEqual(smoothed.count, rawHeights.count)
-    expectEqual(smoothed[2], 0.0, "true zero between peaks must stay strictly zero")
-    expect(smoothed[0] > 0 && smoothed[4] > 0, "active peaks should stay positive")
 }
 
 private func testNetworkMonitorSampling() {

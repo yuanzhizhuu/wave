@@ -169,7 +169,7 @@ private func readAppVersion(rootDir: URL) -> String {
           let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
           let version = dict["CFBundleShortVersionString"] as? String,
           !version.isEmpty else {
-        return "2.3.2"
+        return "2.4.0"
     }
     return version
 }
@@ -316,7 +316,7 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
 
     // 3. Refined macOS native dropdown menu (tighter real NSMenu row rhythm + layered shadow + Liquid Glass rim)
     let menuW: CGFloat = MenuHeaderView.defaultSize.width
-    let menuH: CGFloat = 234
+    let menuH: CGFloat = MenuHeaderView.defaultSize.height + 112
     let menuX = min(pillX, widthPt - menuW - 16)
     let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)

@@ -70,96 +70,32 @@ struct SpeedHistoryBuffer {
     }
 }
 
-/// Fixed piecewise-logarithmic speed-to-height mapping (1 KB/s floor -> 100 MB/s+ asymptotic ceiling)
-/// paired with a strictly zero-locked 1D bilateral visual filter (`sigmaS = 1.1`, `sigmaR = 1.6 pt`).
-/// Guarantees identical speed magnitude mapping across sessions while smoothing low-speed micro-jitter
-/// without lifting true idle zeros or altering raw hover/top readouts.
+/// Fixed logarithmic speed-to-half-height mapping (`1 KB/s` noise floor -> `100 MB/s` ceiling, `10 KB/s` sensitivity).
+/// Upload (upward) and download (downward) share the exact same `36 pt` half-height reference scale
+/// so amplitudes remain directly comparable across time and direction while sub-floor idle samples stay on the axis.
 enum WaveSparklineScale {
-    static let referencePlotHeight: Double = 64.0
-    static let bilateralSigmaSpatial: Double = 1.1
-    static let bilateralSigmaRangePt: Double = 1.6
-    static let bilateralRadius: Int = 2
+    static let referenceHalfHeight: Double = 36.0
+    static let referencePlotHeight: Double = referenceHalfHeight * 2.0
+    static let sensitivityBytesPerSec: Double = 10.0 * 1024.0
+    static let maxPlottedBytesPerSec: Double = 100.0 * 1024.0 * 1024.0
+    private static let logDenominator: Double = log1p(maxPlottedBytesPerSec / sensitivityBytesPerSec)
 
-    private static let anchorSpeedsKBPerSec: [Double] = [
-        1, 10, 20, 50, 100, 500, 1024, 5120, 10240, 20480, 51200, 102400
-    ]
-    private static let anchorHeightsPt: [Double] = [
-        0.45, 1.50, 2.75, 5.76, 8.32, 14.08, 19.2, 28.8, 35.2, 42.24, 51.84, 60
-    ]
-    private static let bilateralSpatialWeights: [Double] = (-bilateralRadius...bilateralRadius).map { k in
-        exp(-Double(k * k) / (2.0 * bilateralSigmaSpatial * bilateralSigmaSpatial))
-    }
-
-    /// Maps raw bytes/sec to a height in `[0, referencePlotHeight]` (pt).
-    /// Invalid, negative, or sub-noise-floor (`< 1024 B/s`) values return `0`.
+    /// Maps raw bytes/sec to a single-channel amplitude in `[0, referenceHalfHeight]` (pt).
+    /// Invalid, negative, or sub-noise-floor (`< 1024 B/s`) values return `0`; speeds `>= 100 MB/s` cap at `36 pt`.
     static func heightPt(forBytesPerSec bytesPerSec: Double) -> Double {
         guard bytesPerSec.isFinite, bytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec else {
             return 0
         }
 
-        let x = bytesPerSec / 1024.0
-        if x <= anchorSpeedsKBPerSec[0] {
-            return anchorHeightsPt[0]
-        }
-
-        for i in 1..<anchorSpeedsKBPerSec.count {
-            let upper = anchorSpeedsKBPerSec[i]
-            if x <= upper {
-                let lower = anchorSpeedsKBPerSec[i - 1]
-                let t = log(x / lower) / log(upper / lower)
-                let h = anchorHeightsPt[i - 1] + t * (anchorHeightsPt[i] - anchorHeightsPt[i - 1])
-                return min(referencePlotHeight, max(0.0, h))
-            }
-        }
-
-        let topSpeed = anchorSpeedsKBPerSec[anchorSpeedsKBPerSec.count - 1]
-        let h = referencePlotHeight - 4.0 * pow(topSpeed / x, 0.65)
-        return min(referencePlotHeight, max(0.0, h))
+        let clamped = min(bytesPerSec, maxPlottedBytesPerSec)
+        let h = referenceHalfHeight * log1p(clamped / sensitivityBytesPerSec) / logDenominator
+        return min(referenceHalfHeight, max(0.0, h))
     }
 
-    /// Maps raw bytes/sec to a normalized height ratio in `[0, 1]` relative to `referencePlotHeight`.
+    /// Maps raw bytes/sec to a normalized single-channel amplitude ratio in `[0, 1]` relative to `referenceHalfHeight`.
     /// Invalid, negative, or sub-noise-floor (`< 1024 B/s`) values return `0`.
     static func normalizedHeight(forBytesPerSec bytesPerSec: Double) -> CGFloat {
-        CGFloat(heightPt(forBytesPerSec: bytesPerSec) / referencePlotHeight)
-    }
-
-    /// Edge-preserving, strictly zero-locked 1D bilateral filter in reference `64pt` height space.
-    /// True idle samples (`<= 0 pt`) always remain strictly `0 pt` so silence never lifts off the baseline.
-    static func bilateralSmoothHeightsPt(_ rawHeightsPt: [Double]) -> [Double] {
-        let n = rawHeightsPt.count
-        guard n >= 2 else { return rawHeightsPt }
-
-        let twoSigR2 = 2.0 * bilateralSigmaRangePt * bilateralSigmaRangePt
-        var smoothed = [Double](repeating: 0, count: n)
-
-        for i in 0..<n {
-            let hi = rawHeightsPt[i]
-            guard hi > 0 else {
-                smoothed[i] = 0
-                continue
-            }
-
-            var weightedSum = 0.0
-            var weightTotal = 0.0
-            let startJ = max(0, i - bilateralRadius)
-            let endJ = min(n - 1, i + bilateralRadius)
-            for j in startJ...endJ {
-                let hj = rawHeightsPt[j]
-                let ws = bilateralSpatialWeights[j - i + bilateralRadius]
-                let dh = hj - hi
-                let wr = exp(-(dh * dh) / twoSigR2)
-                let w = ws * wr
-                weightedSum += w * hj
-                weightTotal += w
-            }
-
-            if weightTotal > 0 {
-                smoothed[i] = min(referencePlotHeight, max(0.0, weightedSum / weightTotal))
-            } else {
-                smoothed[i] = hi
-            }
-        }
-        return smoothed
+        CGFloat(heightPt(forBytesPerSec: bytesPerSec) / referenceHalfHeight)
     }
 }
 
@@ -432,39 +368,25 @@ private final class TopStatusStripView: NSView {
     }
 }
 
-/// Borderless Soft Tide dual-wave sparkline floating directly on macOS Liquid Glass:
-/// fixed piecewise-log scale + zero-locked 1D bilateral visual filter (`WaveSparklineScale`),
-/// Glacier Blue silk download ribbon over Warm Amber luminous upload mist, and hover freeze scrubbing
+/// Borderless symmetric mirror dual-wave sparkline floating directly on macOS Liquid Glass:
+/// fixed 0.5 pt center axis, Warm Amber upload growing upward and Glacier Blue download growing downward
+/// with equal `36 pt` logarithmic scale (`WaveSparklineScale`), two-stop outward fills, and hover freeze scrubbing
 /// with unmodified raw sample readouts.
 private final class WaveSparklineView: NSView {
     var onScrubChange: ((SparklineScrubState?) -> Void)?
 
     static let plotHorizontalInset: CGFloat = 5.0
-    static let plotBottomInset: CGFloat = 5.5
-    static let plotTopInset: CGFloat = 4.5
+    static let plotVerticalInset: CGFloat = 5.0
 
-    private static let overlapMergeThreshold: CGFloat = 6.5
-    private static let downloadLineWidth: CGFloat = 1.30
-    private static let uploadRimLineWidth: CGFloat = 1.05
-    private static let downloadStrokeAlpha: CGFloat = 0.95
-    /// Fixed height stops (`0, 2, 6, 20, 40, 64 pt` in reference `64pt` plot space) so area fill density
-    /// never shifts when distant historical peaks scroll into or out of the 60-sample window.
-    private static let fixedFillLocations: [CGFloat] = [
-        0.0,
-        2.0 / 64.0,
-        6.0 / 64.0,
-        20.0 / 64.0,
-        40.0 / 64.0,
-        1.0
-    ]
-    private static let uploadFillAlphasDark: [CGFloat] = [0.00, 0.09, 0.24, 0.31, 0.36, 0.40]
-    private static let uploadFillAlphasLight: [CGFloat] = [0.00, 0.07, 0.20, 0.25, 0.29, 0.33]
-    private static let downloadFillAlphasDark: [CGFloat] = [0.00, 0.04, 0.11, 0.17, 0.21, 0.24]
-    private static let downloadFillAlphasLight: [CGFloat] = [0.00, 0.03, 0.09, 0.14, 0.17, 0.20]
-    private static let uploadGhostFillAlphasDark: [CGFloat] = [0.00, 0.015, 0.04, 0.06, 0.075, 0.085]
-    private static let uploadGhostFillAlphasLight: [CGFloat] = [0.00, 0.012, 0.03, 0.045, 0.055, 0.065]
-    private static let downloadGhostFillAlphasDark: [CGFloat] = [0.00, 0.02, 0.055, 0.085, 0.105, 0.12]
-    private static let downloadGhostFillAlphasLight: [CGFloat] = [0.00, 0.016, 0.045, 0.07, 0.085, 0.095]
+    private static let waveLineWidth: CGFloat = 1.2
+    private static let axisLineWidth: CGFloat = 0.5
+    private static let axisAlpha: CGFloat = 0.12
+    private static let fillMaxAlpha: CGFloat = 0.24
+    private static let leftFadeRatio: CGFloat = 0.10
+    private static let scrubRightOpacityMultiplier: CGFloat = 0.30
+    private static let referenceLineWidth: CGFloat = 0.5
+    private static let referenceLineAlpha: CGFloat = 0.18
+    private static let offAxisEpsilon: CGFloat = 1e-4
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
     private var points: [SpeedHistoryPoint] = []
@@ -648,9 +570,11 @@ private final class WaveSparklineView: NSView {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
         let (plotLeft, plotRight) = plotHorizontalSpan
-        let plotBottom = Self.plotBottomInset
-        let plotTop = bounds.height - Self.plotTopInset
-        let plotHeight = max(10.0, plotTop - plotBottom)
+        let plotBottom = Self.plotVerticalInset
+        let plotTop = bounds.height - Self.plotVerticalInset
+        let plotHeight = max(12.0, plotTop - plotBottom)
+        let halfHeight = plotHeight * 0.5
+        let midY = alignedHairlineCoordinate(plotBottom + halfHeight, lineWidth: Self.axisLineWidth, in: ctx)
 
         var downloadPeak: Double = 0
         var uploadPeak: Double = 0
@@ -663,65 +587,58 @@ private final class WaveSparklineView: NSView {
         let hasUploadActivity = uploadPeak >= SpeedFormatter.noiseFloorBytesPerSec
 
         if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
-            // Whisper-quiet hairline resting directly on the glass when completely idle
+            // Identical 0.5 pt center axis and left-only 10% fade when completely idle
             hasDrawnIdleFrame = true
-            let baselineY = plotBottom + 0.5
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            let idlePath = CGMutablePath()
-            idlePath.move(to: CGPoint(x: plotLeft, y: baselineY))
-            idlePath.addLine(to: CGPoint(x: plotRight, y: baselineY))
-            ctx.addPath(idlePath)
-            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.10).cgColor)
-            ctx.setLineWidth(1.0)
-            ctx.strokePath()
-            applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.18, rightFadeRatio: 0.14)
+            drawCenterAxis(plotLeft: plotLeft, plotRight: plotRight, midY: midY, in: ctx)
+            applyLeftPlotFade(in: ctx, plotLeft: plotLeft, plotRight: plotRight)
             ctx.endTransparencyLayer()
             return
         }
 
+        hasDrawnIdleFrame = false
+
         let downloadColor = WavePalette.downloadColor(isDark: isDark)
         let uploadColor = WavePalette.uploadColor(isDark: isDark)
         let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
+        let heightScale = halfHeight / CGFloat(WaveSparklineScale.referenceHalfHeight)
 
-        let rawUploadHeightsPt = hasUploadActivity
+        let uploadHeightsPt = hasUploadActivity
             ? points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
             : []
-        let rawDownloadHeightsPt = hasDownloadActivity
+        let downloadHeightsPt = hasDownloadActivity
             ? points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
             : []
 
-        let smoothUploadHeightsPt = hasUploadActivity
-            ? WaveSparklineScale.bilateralSmoothHeightsPt(rawUploadHeightsPt)
+        let uploadCoords = hasUploadActivity
+            ? buildChannelCoords(
+                heightsPt: uploadHeightsPt,
+                plotLeft: plotLeft,
+                stepX: stepX,
+                midY: midY,
+                direction: 1.0,
+                heightScale: heightScale
+            )
             : []
-        let smoothDownloadHeightsPt = hasDownloadActivity
-            ? WaveSparklineScale.bilateralSmoothHeightsPt(rawDownloadHeightsPt)
+        let downloadCoords = hasDownloadActivity
+            ? buildChannelCoords(
+                heightsPt: downloadHeightsPt,
+                plotLeft: plotLeft,
+                stepX: stepX,
+                midY: midY,
+                direction: -1.0,
+                heightScale: heightScale
+            )
             : []
-
-        let heightScale = plotHeight / CGFloat(WaveSparklineScale.referencePlotHeight)
-
-        var uploadCoords: [CGPoint] = []
-        var downloadCoords: [CGPoint] = []
-        uploadCoords.reserveCapacity(points.count)
-        downloadCoords.reserveCapacity(points.count)
-
-        for idx in 0..<points.count {
-            let x = plotLeft + CGFloat(idx) * stepX
-
-            let upY = hasUploadActivity
-                ? (plotBottom + CGFloat(smoothUploadHeightsPt[idx]) * heightScale)
-                : plotBottom
-            uploadCoords.append(CGPoint(x: x, y: upY))
-
-            let downY = hasDownloadActivity
-                ? (plotBottom + CGFloat(smoothDownloadHeightsPt[idx]) * heightScale)
-                : plotBottom
-            downloadCoords.append(CGPoint(x: x, y: downY))
-        }
 
         let uploadSlopes = hasUploadActivity ? computeMonotoneSlopes(coords: uploadCoords) : []
         let downloadSlopes = hasDownloadActivity ? computeMonotoneSlopes(coords: downloadCoords) : []
-        let uploadPath = hasUploadActivity ? buildSmoothPath(coords: uploadCoords, slopes: uploadSlopes) : nil
-        let downloadPath = hasDownloadActivity ? buildSmoothPath(coords: downloadCoords, slopes: downloadSlopes) : nil
+        let uploadPaths = hasUploadActivity
+            ? buildChannelPaths(coords: uploadCoords, slopes: uploadSlopes, heightsPt: uploadHeightsPt)
+            : nil
+        let downloadPaths = hasDownloadActivity
+            ? buildChannelPaths(coords: downloadCoords, slopes: downloadSlopes, heightsPt: downloadHeightsPt)
+            : nil
 
         let activeScrub: (x: CGFloat, index: Int)?
         if let rawX = hoveredX, let rawIdx = hoveredIndex,
@@ -734,216 +651,96 @@ private final class WaveSparklineView: NSView {
             scrub.x < plotRight - 0.5 ? scrub.x : nil
         }
 
-        // Pass 0: Whisper-quiet resting horizon anchoring zero-speed stretches cleanly
+        // Layer A: center axis + both waveform channels share a single left-edge 10% horizontal fade
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        let horizonPath = CGMutablePath()
-        horizonPath.move(to: CGPoint(x: plotLeft, y: plotBottom))
-        horizonPath.addLine(to: CGPoint(x: plotRight, y: plotBottom))
-        ctx.addPath(horizonPath)
-        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(isDark ? 0.09 : 0.08).cgColor)
-        ctx.setLineWidth(0.9)
-        ctx.strokePath()
-        applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.16, rightFadeRatio: 0.0)
+
+        // Pass 0: Fixed center axis (never dimmed by right-side scrub fade)
+        drawCenterAxis(plotLeft: plotLeft, plotRight: plotRight, midY: midY, in: ctx)
+
+        // Layer B: Both waveform channels; right-side 30% opacity mask applies to waves only
+        if splitX != nil {
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        if let uploadPaths {
+            drawMirrorChannel(
+                fillCurvePath: uploadPaths.fill,
+                strokePath: uploadPaths.stroke,
+                coords: uploadCoords,
+                midY: midY,
+                outerY: midY + halfHeight,
+                color: uploadColor,
+                isDark: isDark,
+                in: ctx
+            )
+        }
+        if let downloadPaths {
+            drawMirrorChannel(
+                fillCurvePath: downloadPaths.fill,
+                strokePath: downloadPaths.stroke,
+                coords: downloadCoords,
+                midY: midY,
+                outerY: midY - halfHeight,
+                color: downloadColor,
+                isDark: isDark,
+                in: ctx
+            )
+        }
+        if let splitX {
+            applyRightScrubDimMask(in: ctx, splitX: splitX)
+            ctx.endTransparencyLayer()
+        }
+
+        applyLeftPlotFade(in: ctx, plotLeft: plotLeft, plotRight: plotRight)
         ctx.endTransparencyLayer()
 
-        // Pass 1: Background Upload Layer — luminous warm-amber mist (fixed multi-stop vertical gradient)
-        // + height-adaptive soft top rim (zero-speed baseline stretches fade completely out)
-        if let uploadPath {
-            let uploadRimAlpha: CGFloat = isDark ? 0.72 : 0.68
-
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            if let splitX {
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: splitX, height: bounds.height))
-            }
-            drawFixedMultiStopWaveFill(
-                strokePath: uploadPath,
-                coords: uploadCoords,
-                baseY: plotBottom,
-                topY: plotTop,
-                color: uploadColor,
-                alphas: isDark ? Self.uploadFillAlphasDark : Self.uploadFillAlphasLight,
-                in: ctx
-            )
-            if let splitX {
-                ctx.restoreGState()
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: splitX, y: 0, width: bounds.width - splitX, height: bounds.height))
-                drawFixedMultiStopWaveFill(
-                    strokePath: uploadPath,
-                    coords: uploadCoords,
-                    baseY: plotBottom,
-                    topY: plotTop,
-                    color: NSColor.labelColor,
-                    alphas: isDark ? Self.uploadGhostFillAlphasDark : Self.uploadGhostFillAlphasLight,
-                    in: ctx
-                )
-                ctx.restoreGState()
-            }
-
-            // Soft upload top rim masked independently so baseline segments stay 100% clean
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            if let splitX {
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: splitX, height: bounds.height))
-            }
-            drawSolidWaveStroke(
-                path: uploadPath,
-                lineWidth: Self.uploadRimLineWidth,
-                color: uploadColor.withAlphaComponent(uploadRimAlpha),
-                in: ctx
-            )
-            if let splitX {
-                ctx.restoreGState()
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: splitX, y: 0, width: bounds.width - splitX, height: bounds.height))
-                drawMonochromeGhostStroke(
-                    path: uploadPath,
-                    lineWidth: Self.uploadRimLineWidth,
-                    alpha: isDark ? 0.18 : 0.15,
-                    in: ctx
-                )
-                ctx.restoreGState()
-            }
-            applyVerticalAlphaMask(
-                in: ctx,
-                startY: plotBottom + 0.55,
-                endY: plotBottom + 4.5,
-                stops: [
-                    (0.00, 0.00),
-                    (0.35, 0.68),
-                    (1.00, 1.00)
-                ]
-            )
-            ctx.endTransparencyLayer()
-
-            applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.16, rightFadeRatio: 0.0)
-            ctx.endTransparencyLayer()
-        }
-
-        // Pass 2: Foreground Download Layer — glacier-blue silk ribbon + fixed multi-stop downward mist
-        if let downloadPath {
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            if let splitX {
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: splitX, height: bounds.height))
-            }
-            drawFixedMultiStopWaveFill(
-                strokePath: downloadPath,
-                coords: downloadCoords,
-                baseY: plotBottom,
-                topY: plotTop,
-                color: downloadColor,
-                alphas: isDark ? Self.downloadFillAlphasDark : Self.downloadFillAlphasLight,
-                in: ctx
-            )
-            if let splitX {
-                ctx.restoreGState()
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: splitX, y: 0, width: bounds.width - splitX, height: bounds.height))
-                drawFixedMultiStopWaveFill(
-                    strokePath: downloadPath,
-                    coords: downloadCoords,
-                    baseY: plotBottom,
-                    topY: plotTop,
-                    color: NSColor.labelColor,
-                    alphas: isDark ? Self.downloadGhostFillAlphasDark : Self.downloadGhostFillAlphasLight,
-                    in: ctx
-                )
-                ctx.restoreGState()
-            }
-
-            // Crisp silk download stroke with smooth non-clipping floor quiet fade
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            if let splitX {
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: 0, y: 0, width: splitX, height: bounds.height))
-            }
-            drawSolidWaveStroke(
-                path: downloadPath,
-                lineWidth: Self.downloadLineWidth,
-                color: downloadColor.withAlphaComponent(Self.downloadStrokeAlpha),
-                in: ctx
-            )
-            if let splitX {
-                ctx.restoreGState()
-                ctx.saveGState()
-                ctx.clip(to: CGRect(x: splitX, y: 0, width: bounds.width - splitX, height: bounds.height))
-                drawMonochromeGhostStroke(
-                    path: downloadPath,
-                    lineWidth: Self.downloadLineWidth,
-                    alpha: isDark ? 0.28 : 0.22,
-                    in: ctx
-                )
-                ctx.restoreGState()
-            }
-            applyVerticalAlphaMask(
-                in: ctx,
-                startY: plotBottom,
-                endY: plotBottom + 5.0,
-                stops: [
-                    (0.00, isDark ? 0.22 : 0.26),
-                    (0.45, 0.72),
-                    (1.00, 1.00)
-                ]
-            )
-            ctx.endTransparencyLayer()
-
-            applyHorizontalEdgeFade(in: ctx, leftFadeRatio: 0.16, rightFadeRatio: 0.0)
-            ctx.endTransparencyLayer()
-        }
-
-        // Pass 3: Continuous spline playhead stem + crisp anchor dots (concentric bullseye when both active & < 6.5pt apart)
+        // Pass 2: Reference line + anchor dots (outside left-fade and right-dim layers)
         if let scrub = activeScrub {
             let scrubX = scrub.x
-            let scrubIdx = scrub.index
-            let sample = points[scrubIdx]
-
             let upY = hasUploadActivity
                 ? evaluateSplineY(coords: uploadCoords, slopes: uploadSlopes, atX: scrubX)
-                : plotBottom
+                : midY
             let downY = hasDownloadActivity
                 ? evaluateSplineY(coords: downloadCoords, slopes: downloadSlopes, atX: scrubX)
-                : plotBottom
+                : midY
 
-            // Treat a channel as active on rising/falling slopes where the continuous spline is visibly lifted above baseline.
-            let upActiveNow = hasUploadActivity && (sample.uploadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec || upY > plotBottom + 0.5)
-            let downActiveNow = hasDownloadActivity && (sample.downloadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec || downY > plotBottom + 0.5)
+            let upOffAxis = (upY - midY) > Self.offAxisEpsilon
+            let downOffAxis = (midY - downY) > Self.offAxisEpsilon
 
-            var highestDotY = plotBottom
-            if upActiveNow, upY > highestDotY { highestDotY = upY }
-            if downActiveNow, downY > highestDotY { highestDotY = downY }
-
-            if highestDotY > plotBottom + 4.0 {
-                drawScrubStem(
-                    x: scrubX,
-                    bottomY: plotBottom - 0.5,
-                    topY: highestDotY - 2.5,
-                    isDark: isDark,
-                    in: ctx
-                )
+            // Reference line first: connects U and D at cursor x
+            if abs(upY - downY) > Self.offAxisEpsilon {
+                let alignedX = alignedHairlineCoordinate(scrubX, lineWidth: Self.referenceLineWidth, in: ctx)
+                ctx.saveGState()
+                ctx.move(to: CGPoint(x: alignedX, y: downY))
+                ctx.addLine(to: CGPoint(x: alignedX, y: upY))
+                ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(Self.referenceLineAlpha).cgColor)
+                ctx.setLineWidth(Self.referenceLineWidth)
+                ctx.setLineCap(.butt)
+                ctx.strokePath()
+                ctx.restoreGState()
             }
 
-            if upActiveNow && downActiveNow {
-                if abs(downY - upY) < Self.overlapMergeThreshold {
-                    drawConcentricTargetDot(
-                        at: CGPoint(x: scrubX, y: (downY + upY) * 0.5),
-                        innerDownloadColor: downloadColor,
-                        outerUploadColor: uploadColor,
-                        isDark: isDark,
-                        in: ctx
-                    )
-                } else {
-                    drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
-                    drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
-                }
-            } else if downActiveNow {
-                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
-            } else if upActiveNow {
+            // Anchor dots second: dual off-axis splits cleanly at the midpoint between U and D
+            if upOffAxis && downOffAxis {
+                let rawMidpointY = (upY + downY) * 0.5
+                let pixelScale = max(1.0, abs(ctx.convertToDeviceSpace(CGSize(width: 1.0, height: 1.0)).height))
+                let splitY = (rawMidpointY * pixelScale).rounded() / pixelScale
+
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: 0, y: splitY, width: bounds.width, height: max(0, bounds.height - splitY)))
                 drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
+                ctx.restoreGState()
+
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: 0, y: 0, width: bounds.width, height: max(0, splitY)))
+                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
+                ctx.restoreGState()
+            } else if upOffAxis {
+                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
+            } else if downOffAxis {
+                drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
             } else {
                 drawCrispAnchorDot(
-                    at: CGPoint(x: scrubX, y: plotBottom),
+                    at: CGPoint(x: scrubX, y: midY),
                     color: NSColor.labelColor.withAlphaComponent(isDark ? 0.45 : 0.35),
                     outerRadius: 2.6,
                     innerRadius: 1.6,
@@ -954,46 +751,71 @@ private final class WaveSparklineView: NSView {
         }
     }
 
-    private func drawMonochromeGhostStroke(
-        path: CGMutablePath,
-        lineWidth: CGFloat,
-        alpha: CGFloat,
-        in ctx: CGContext
-    ) {
+    private func buildChannelCoords(
+        heightsPt: [Double],
+        plotLeft: CGFloat,
+        stepX: CGFloat,
+        midY: CGFloat,
+        direction: CGFloat,
+        heightScale: CGFloat
+    ) -> [CGPoint] {
+        var coords: [CGPoint] = []
+        coords.reserveCapacity(heightsPt.count)
+        for idx in 0..<heightsPt.count {
+            let x = plotLeft + CGFloat(idx) * stepX
+            let y = midY + direction * CGFloat(heightsPt[idx]) * heightScale
+            coords.append(CGPoint(x: x, y: y))
+        }
+        return coords
+    }
+
+    private func alignedHairlineCoordinate(_ value: CGFloat, lineWidth: CGFloat, in ctx: CGContext) -> CGFloat {
+        let scale = max(1.0, abs(ctx.convertToDeviceSpace(CGSize(width: 1.0, height: 1.0)).height))
+        let pixelWidth = (lineWidth * scale).rounded()
+        if Int(pixelWidth) % 2 == 1 {
+            return (floor(value * scale) + 0.5) / scale
+        }
+        return (value * scale).rounded() / scale
+    }
+
+    private func drawCenterAxis(plotLeft: CGFloat, plotRight: CGFloat, midY: CGFloat, in ctx: CGContext) {
         ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(alpha).cgColor)
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
+        ctx.move(to: CGPoint(x: plotLeft, y: midY))
+        ctx.addLine(to: CGPoint(x: plotRight, y: midY))
+        ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(Self.axisAlpha).cgColor)
+        ctx.setLineWidth(Self.axisLineWidth)
+        ctx.setLineCap(.butt)
         ctx.strokePath()
         ctx.restoreGState()
     }
 
-    private func drawScrubStem(
-        x: CGFloat,
-        bottomY: CGFloat,
-        topY: CGFloat,
+    /// Renders one half of the mirrored sparkline (`upload` upward or `download` downward)
+    /// with a fixed two-stop outward fill (`0% -> 24%`) and uniform-weight stroke skipping consecutive-zero stretches.
+    private func drawMirrorChannel(
+        fillCurvePath: CGMutablePath,
+        strokePath: CGMutablePath,
+        coords: [CGPoint],
+        midY: CGFloat,
+        outerY: CGFloat,
+        color: NSColor,
         isDark: Bool,
         in ctx: CGContext
     ) {
-        let topColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.24 : 0.17).cgColor
-        let bottomColor = NSColor.labelColor.withAlphaComponent(0.02).cgColor
-        guard let gradient = CGGradient(
-            colorsSpace: Self.deviceRGB,
-            colors: [topColor, bottomColor] as CFArray,
-            locations: [0.0, 1.0]
-        ) else { return }
-
-        ctx.saveGState()
-        ctx.clip(to: CGRect(x: x - 0.5, y: bottomY, width: 1.0, height: max(0, topY - bottomY)))
-        ctx.drawLinearGradient(
-            gradient,
-            start: CGPoint(x: x, y: topY),
-            end: CGPoint(x: x, y: bottomY),
-            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        let strokeAlpha: CGFloat = isDark ? 0.92 : 0.88
+        drawMirrorWaveFill(
+            curvePath: fillCurvePath,
+            coords: coords,
+            axisY: midY,
+            outerY: outerY,
+            color: color,
+            in: ctx
         )
-        ctx.restoreGState()
+        drawSolidWaveStroke(
+            path: strokePath,
+            lineWidth: Self.waveLineWidth,
+            color: color.withAlphaComponent(strokeAlpha),
+            in: ctx
+        )
     }
 
     /// Apple Stocks / Health style sharp vector anchor dot: 1pt surface-blended isolation ring + crisp colored core
@@ -1036,125 +858,39 @@ private final class WaveSparklineView: NSView {
         ctx.restoreGState()
     }
 
-    /// Precision concentric bullseye when upload & download are both active and within `overlapMergeThreshold`:
-    /// solid Glacier Blue core nested inside a hollow Warm Amber ring with crisp surface-blended isolation.
-    private func drawConcentricTargetDot(
-        at center: CGPoint,
-        innerDownloadColor: NSColor,
-        outerUploadColor: NSColor,
-        isDark: Bool,
-        in ctx: CGContext
-    ) {
-        let surfaceColor = isDark
-            ? NSColor(srgbRed: 40.0 / 255.0, green: 44.0 / 255.0, blue: 56.0 / 255.0, alpha: 0.96).cgColor
-            : NSColor.white.withAlphaComponent(0.96).cgColor
+    private func applyLeftPlotFade(in ctx: CGContext, plotLeft: CGFloat, plotRight: CGFloat) {
+        let plotWidth = max(1.0, plotRight - plotLeft)
+        let fadeEndX = plotLeft + plotWidth * Self.leftFadeRatio
 
-        let backingRadius: CGFloat = 4.9
-        let uploadRingRadius: CGFloat = 3.85
-        let innerGapRadius: CGFloat = 2.65
-        let coreRadius: CGFloat = 1.9
-
-        // Outer surface isolation backing with subtle physical shadow
-        ctx.saveGState()
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -0.7),
-            blur: 2.2,
-            color: NSColor.black.withAlphaComponent(isDark ? 0.45 : 0.18).cgColor
-        )
-        ctx.setFillColor(surfaceColor)
-        ctx.fillEllipse(in: CGRect(
-            x: center.x - backingRadius,
-            y: center.y - backingRadius,
-            width: backingRadius * 2.0,
-            height: backingRadius * 2.0
-        ))
-        ctx.restoreGState()
-
-        // Hollow Warm Amber upload ring
-        ctx.saveGState()
-        ctx.setStrokeColor(outerUploadColor.cgColor)
-        ctx.setLineWidth(1.4)
-        ctx.strokeEllipse(in: CGRect(
-            x: center.x - uploadRingRadius,
-            y: center.y - uploadRingRadius,
-            width: uploadRingRadius * 2.0,
-            height: uploadRingRadius * 2.0
-        ))
-        ctx.restoreGState()
-
-        // Crisp separation gap + solid Glacier Blue download core
-        ctx.saveGState()
-        ctx.setFillColor(surfaceColor)
-        ctx.fillEllipse(in: CGRect(
-            x: center.x - innerGapRadius,
-            y: center.y - innerGapRadius,
-            width: innerGapRadius * 2.0,
-            height: innerGapRadius * 2.0
-        ))
-        ctx.setFillColor(innerDownloadColor.cgColor)
-        ctx.fillEllipse(in: CGRect(
-            x: center.x - coreRadius,
-            y: center.y - coreRadius,
-            width: coreRadius * 2.0,
-            height: coreRadius * 2.0
-        ))
-        ctx.restoreGState()
-    }
-
-    private func applyHorizontalEdgeFade(in ctx: CGContext, leftFadeRatio: CGFloat, rightFadeRatio: CGFloat) {
         ctx.saveGState()
         ctx.setBlendMode(.destinationIn)
         let clear = NSColor.white.withAlphaComponent(0.0).cgColor
         let solid = NSColor.white.withAlphaComponent(1.0).cgColor
-
-        let colors: [CGColor]
-        let locations: [CGFloat]
-        if rightFadeRatio > 0 {
-            colors = [clear, solid, solid, clear]
-            locations = [0.0, leftFadeRatio, max(leftFadeRatio, 1.0 - rightFadeRatio), 1.0]
-        } else {
-            colors = [clear, solid, solid]
-            locations = [0.0, leftFadeRatio, 1.0]
-        }
-
         if let mask = CGGradient(
             colorsSpace: Self.deviceRGB,
-            colors: colors as CFArray,
-            locations: locations
+            colors: [clear, solid] as CFArray,
+            locations: [0.0, 1.0]
         ) {
             ctx.drawLinearGradient(
                 mask,
-                start: CGPoint(x: 0, y: 0),
-                end: CGPoint(x: bounds.width, y: 0),
+                start: CGPoint(x: plotLeft, y: 0),
+                end: CGPoint(x: fadeEndX, y: 0),
                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
             )
         }
         ctx.restoreGState()
     }
 
-    private func applyVerticalAlphaMask(
-        in ctx: CGContext,
-        startY: CGFloat,
-        endY: CGFloat,
-        stops: [(location: CGFloat, alpha: CGFloat)]
-    ) {
-        guard !stops.isEmpty else { return }
+    private func applyRightScrubDimMask(in ctx: CGContext, splitX: CGFloat) {
+        let pixelScale = max(1.0, abs(ctx.convertToDeviceSpace(CGSize(width: 1.0, height: 1.0)).width))
+        let alignedSplitX = (splitX * pixelScale).rounded() / pixelScale
+
         ctx.saveGState()
         ctx.setBlendMode(.destinationIn)
-        let colors = stops.map { NSColor.white.withAlphaComponent($0.alpha).cgColor }
-        let locations = stops.map(\.location)
-        if let mask = CGGradient(
-            colorsSpace: Self.deviceRGB,
-            colors: colors as CFArray,
-            locations: locations
-        ) {
-            ctx.drawLinearGradient(
-                mask,
-                start: CGPoint(x: 0, y: startY),
-                end: CGPoint(x: 0, y: endY),
-                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-            )
-        }
+        ctx.setFillColor(NSColor.white.withAlphaComponent(1.0).cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: max(0, alignedSplitX), height: bounds.height))
+        ctx.setFillColor(NSColor.white.withAlphaComponent(Self.scrubRightOpacityMultiplier).cgColor)
+        ctx.fill(CGRect(x: alignedSplitX, y: 0, width: max(0, bounds.width - alignedSplitX), height: bounds.height))
         ctx.restoreGState()
     }
 
@@ -1199,21 +935,41 @@ private final class WaveSparklineView: NSView {
         return slopes
     }
 
-    /// Monotone cubic Hermite spline path built from precomputed Fritsch-Carlson slopes.
-    private func buildSmoothPath(coords: [CGPoint], slopes: [CGFloat]) -> CGMutablePath {
-        let path = CGMutablePath()
-        guard coords.count >= 2, slopes.count == coords.count else { return path }
+    /// Single-pass monotone cubic Hermite path builder producing both the continuous fill curve
+    /// and the stroke path (lifting the pen across consecutive zero-height stretches while preserving zero entry/exit ramps).
+    private func buildChannelPaths(
+        coords: [CGPoint],
+        slopes: [CGFloat],
+        heightsPt: [Double]
+    ) -> (fill: CGMutablePath, stroke: CGMutablePath) {
+        let fillPath = CGMutablePath()
+        let strokePath = CGMutablePath()
+        guard coords.count >= 2, slopes.count == coords.count, heightsPt.count == coords.count else {
+            return (fillPath, strokePath)
+        }
 
-        path.move(to: coords[0])
+        fillPath.move(to: coords[0])
+        var strokeNeedsMove = true
         for i in 0..<(coords.count - 1) {
             let p0 = coords[i]
             let p1 = coords[i + 1]
             let dx = (p1.x - p0.x) / 3.0
             let cp1 = CGPoint(x: p0.x + dx, y: p0.y + slopes[i] * dx)
             let cp2 = CGPoint(x: p1.x - dx, y: p1.y - slopes[i + 1] * dx)
-            path.addCurve(to: p1, control1: cp1, control2: cp2)
+
+            fillPath.addCurve(to: p1, control1: cp1, control2: cp2)
+
+            if heightsPt[i] <= 0 && heightsPt[i + 1] <= 0 {
+                strokeNeedsMove = true
+            } else {
+                if strokeNeedsMove {
+                    strokePath.move(to: p0)
+                    strokeNeedsMove = false
+                }
+                strokePath.addCurve(to: p1, control1: cp1, control2: cp2)
+            }
         }
-        return path
+        return (fillPath, strokePath)
     }
 
     /// Evaluates the exact cubic Hermite spline y-coordinate at any continuous x along the curve.
@@ -1229,6 +985,9 @@ private final class WaveSparklineView: NSView {
         let i = min(coords.count - 2, max(0, Int(floor(segmentFloat))))
         let p0 = coords[i]
         let p1 = coords[i + 1]
+        if p0.y == p1.y && slopes[i] == 0 && slopes[i + 1] == 0 {
+            return p0.y
+        }
         let h = max(1e-6, p1.x - p0.x)
         let t = min(1.0, max(0.0, (x - p0.x) / h))
         let t2 = t * t
@@ -1241,28 +1000,29 @@ private final class WaveSparklineView: NSView {
         return h00 * p0.y + h10 * h * slopes[i] + h01 * p1.y + h11 * h * slopes[i + 1]
     }
 
-    private func drawFixedMultiStopWaveFill(
-        strokePath: CGMutablePath,
+    private func drawMirrorWaveFill(
+        curvePath: CGMutablePath,
         coords: [CGPoint],
-        baseY: CGFloat,
-        topY: CGFloat,
+        axisY: CGFloat,
+        outerY: CGFloat,
         color: NSColor,
-        alphas: [CGFloat],
         in ctx: CGContext
     ) {
-        guard let first = coords.first, let last = coords.last,
-              alphas.count == Self.fixedFillLocations.count else { return }
+        guard let first = coords.first, let last = coords.last else { return }
 
-        let colors = alphas.map { color.withAlphaComponent($0).cgColor }
+        let colors = [
+            color.withAlphaComponent(0.0).cgColor,
+            color.withAlphaComponent(Self.fillMaxAlpha).cgColor
+        ]
         guard let verticalGradient = CGGradient(
             colorsSpace: Self.deviceRGB,
             colors: colors as CFArray,
-            locations: Self.fixedFillLocations
+            locations: [0.0, 1.0]
         ) else { return }
 
-        let fillPath = strokePath.mutableCopy() ?? CGMutablePath()
-        fillPath.addLine(to: CGPoint(x: last.x, y: baseY))
-        fillPath.addLine(to: CGPoint(x: first.x, y: baseY))
+        let fillPath = curvePath.mutableCopy() ?? CGMutablePath()
+        fillPath.addLine(to: CGPoint(x: last.x, y: axisY))
+        fillPath.addLine(to: CGPoint(x: first.x, y: axisY))
         fillPath.closeSubpath()
 
         ctx.saveGState()
@@ -1270,8 +1030,8 @@ private final class WaveSparklineView: NSView {
         ctx.clip()
         ctx.drawLinearGradient(
             verticalGradient,
-            start: CGPoint(x: 0, y: baseY),
-            end: CGPoint(x: 0, y: topY),
+            start: CGPoint(x: 0, y: axisY),
+            end: CGPoint(x: 0, y: outerY),
             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
         )
         ctx.restoreGState()
@@ -1283,6 +1043,7 @@ private final class WaveSparklineView: NSView {
         color: NSColor,
         in ctx: CGContext
     ) {
+        guard !path.isEmpty else { return }
         ctx.saveGState()
         ctx.addPath(path)
         ctx.setStrokeColor(color.cgColor)
@@ -1733,11 +1494,11 @@ private final class NetworkIdentityRowView: NSView {
     }
 }
 
-/// Native NSMenu top header: compact, borderless floating dual waves with interactive scrubbing inspection and monochrome SF Symbol IP copy.
+/// Native NSMenu top header: compact, borderless symmetric mirror wave with interactive scrubbing inspection and monochrome SF Symbol IP copy.
 final class MenuHeaderView: NSView {
-    /// Effective vertical plot height for the sparkline; adjust this single constant to tune vertical proportion.
-    static let sparklinePlotHeight: CGFloat = 64.0
-    private static let sparklineViewHeight: CGFloat = sparklinePlotHeight + WaveSparklineView.plotBottomInset + WaveSparklineView.plotTopInset
+    /// Effective vertical plot height for the mirrored sparkline (`36 pt` upload + `36 pt` download).
+    static let sparklinePlotHeight: CGFloat = 72.0
+    private static let sparklineViewHeight: CGFloat = sparklinePlotHeight + WaveSparklineView.plotVerticalInset * 2.0
     private static let identityRowY: CGFloat = 2.0
     private static let identityRowHeight: CGFloat = 22.0
     private static let sparklineY: CGFloat = 26.0
@@ -1770,8 +1531,9 @@ final class MenuHeaderView: NSView {
         let textInset: CGFloat = 14.0
         let contentWidth = max(120.0, bounds.width - textInset * 2.0)
 
-        // 256x122 header rhythm: 246x74 sparkline with 5pt horizontal insets yields exact 236x64 plot area (4.0pt pitch across 60 points)
-        // while keeping edge concentric bullseye rings and drop shadows 100% unclipped.
+        // 256x130 header rhythm: 246x82 sparkline with uniform 5pt insets yields exact 236x72 plot area
+        // (4.0pt pitch across 60 points, integer centerline at y=41pt, 36pt symmetric half-height per channel)
+        // while keeping edge anchor dots and drop shadows 100% unclipped.
         identityRow.frame = NSRect(
             x: textInset - 6.0,
             y: Self.identityRowY,
