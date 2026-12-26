@@ -26,17 +26,33 @@ for dark in [false, true] {
     precondition(abs(menu - sky) > 0.08, "Expected the menu on the right")
 }
 try checkSize("icon.png", 512, 512)
-// The sunset sky and blue sea should frame a dark panel, even at thumbnail size.
+// Verify the deep ocean backdrop, luminous blue wave ribbons, and crisp white title on the social card.
 let card = NSBitmapImageRep(data: try Data(contentsOf: root.appendingPathComponent("assets/social-preview.png")))!
 func sample(_ x: Int, _ y: Int) -> NSColor {
     card.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
 }
-let sky = sample(640, 32)
-let sea = sample(48, 480)
-let panel = sample(640, 160)
-precondition(sky.redComponent > sky.blueComponent, "Expected the warm dusk background")
-precondition(sea.blueComponent > sea.redComponent, "Expected blue water along the margin")
-precondition(panel.brightnessComponent < sky.brightnessComponent / 2, "Missing dark social panel")
+let topBackdrop = sample(640, 40)
+precondition(topBackdrop.blueComponent > topBackdrop.redComponent && topBackdrop.brightnessComponent < 0.25,
+             "Expected deep navy backdrop at top of social card")
+var maxWaveBrightness: CGFloat = 0
+var peakBlueDominates = false
+for y in 420..<600 {
+    let c = sample(1040, y)
+    if c.brightnessComponent > maxWaveBrightness {
+        maxWaveBrightness = c.brightnessComponent
+        peakBlueDominates = c.blueComponent > c.redComponent
+    }
+}
+precondition(maxWaveBrightness > topBackdrop.brightnessComponent + 0.35 && peakBlueDominates,
+             "Expected luminous blue wave ribbon in lower third of social card")
+var titleHasBrightInk = false
+for x in 560..<860 where !titleHasBrightInk {
+    for y in 160..<240 where sample(x, y).brightnessComponent > 0.85 {
+        titleHasBrightInk = true
+        break
+    }
+}
+precondition(titleHasBrightInk, "Expected high-contrast title on social card")
 
 // Validate the generated ICNS during artwork generation or an app bundle on demand.
 func checkIcon(_ url: URL) throws {
@@ -69,4 +85,4 @@ if let path = CommandLine.arguments.dropFirst().first {
     try checkIcon(URL(fileURLWithPath: path))
     print("All 10 icon slots are valid and the 512 px icons match the README icon.")
 }
-print("Artwork dimensions, menu placement and dusk card checks passed.")
+print("Artwork dimensions, menu placement and social card checks passed.")

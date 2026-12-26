@@ -27,7 +27,7 @@ VIEW_SOURCES=(
 
 echo "==> Compiling hero preview renderer against real Wave views..."
 swiftc \
-    -Onone \
+    -O \
     -module-cache-path "$MODULE_CACHE" \
     -target arm64-apple-macosx13.0 \
     -framework Cocoa \
