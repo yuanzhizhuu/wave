@@ -17,6 +17,13 @@ echo "==> Generating AppIcon.icns..."
 swiftc -O -module-cache-path "$BUILD_DIR/ModuleCache" "$ROOT_DIR/scripts/generate_icon.swift" -o "$BUILD_DIR/generate-icon"
 "$BUILD_DIR/generate-icon" "$ICNS_PATH"
 
+shopt -s nullglob
+APP_SOURCES=(
+    "$ROOT_DIR"/Sources/Core/*.swift
+    "$ROOT_DIR"/Sources/UI/*.swift
+    "$ROOT_DIR"/Sources/App/*.swift
+)
+
 echo "==> Compiling $APP_NAME (Swift release build)..."
 swiftc \
     -O \
@@ -27,19 +34,7 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/Core/SleepLifecycleState.swift" \
-    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/Core/UpdateChecker.swift" \
-    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
-    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
-    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
-    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
-    "$ROOT_DIR/Sources/App/AppDelegate.swift" \
-    "$ROOT_DIR/Sources/App/AppDelegate+Menu.swift" \
-    "$ROOT_DIR/Sources/App/main.swift" \
+    "${APP_SOURCES[@]}" \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 echo "==> Assembling $APP_NAME.app..."

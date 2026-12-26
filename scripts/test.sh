@@ -12,6 +12,16 @@ mkdir -p "$MODULE_CACHE"
 export CLANG_MODULE_CACHE_PATH="$MODULE_CACHE"
 export SWIFT_MODULECACHE_PATH="$MODULE_CACHE"
 
+shopt -s nullglob
+TEST_SOURCES=(
+    "$ROOT_DIR"/Sources/Core/*.swift
+    "$ROOT_DIR"/Sources/UI/*.swift
+)
+for src in "$ROOT_DIR"/Sources/App/*.swift; do
+    [[ "$(basename "$src")" == "main.swift" ]] && continue
+    TEST_SOURCES+=("$src")
+done
+
 echo "==> Compiling Wave regression tests..."
 swiftc \
     -Onone \
@@ -21,16 +31,7 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/Core/SleepLifecycleState.swift" \
-    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/Core/UpdateChecker.swift" \
-    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
-    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
-    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
-    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
+    "${TEST_SOURCES[@]}" \
     "$ROOT_DIR/Tests/RegressionTests.swift" \
     -o "$TEST_BIN"
 

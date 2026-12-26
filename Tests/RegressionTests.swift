@@ -636,18 +636,54 @@ private func testNetworkMonitorSampling() {
         expect(false, "expected sample on sub-noise-floor tick, got \(subFloorSample)")
     }
 
-    let realTrafficSample = monitor.evaluateSample(
+    // 11b. Split bidirectional chatter (600 B/s in + 600 B/s out = 1,200 B/s combined, but each direction < 1 KB/s)
+    //      must not switch active interface while keeping full aggregate throughput intact.
+    let splitSubFloorSample = monitor.evaluateSample(
         currentCounters: [
-            "en0": .init(inBytes: 3_200, outBytes: 1_060), // 2000 B/s (>= 1 KB/s)
+            "en0": .init(inBytes: 1_800, outBytes: 1_660), // +600 B/s in, +600 B/s out
             "en5": .init(inBytes: 2_000, outBytes: 2_000)
         ],
         at: tP0.advanced(by: .seconds(2)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = splitSubFloorSample {
+        expectEqual(s.networkInfo.bsdName, "en5", "bidirectional sub-1 KB/s chatter must not hijack PrimaryInterface")
+        expectNear(s.downloadBytesPerSec, 600, tolerance: 1e-6, "aggregate download must still include sub-floor bytes")
+        expectNear(s.uploadBytesPerSec, 600, tolerance: 1e-6, "aggregate upload must still include sub-floor bytes")
+    } else {
+        expect(false, "expected sample on split sub-noise-floor tick, got \(splitSubFloorSample)")
+    }
+
+    let realTrafficSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 3_800, outBytes: 1_660), // +2,000 B/s in (>= 1 KB/s)
+            "en5": .init(inBytes: 2_000, outBytes: 2_000)
+        ],
+        at: tP0.advanced(by: .seconds(3)),
         expectedInterval: 1.0
     )
     if case .sample(let s) = realTrafficSample {
         expectEqual(s.networkInfo.bsdName, "en0", "real traffic >= 1 KB/s should switch active interface")
     } else {
         expect(false, "expected sample on real traffic tick, got \(realTrafficSample)")
+    }
+
+    // 11c. Interface with one active direction (1,100 B/s down) beats higher-combined sub-floor chatter (600 + 600 B/s),
+    //      while total throughput still aggregates both physical interfaces.
+    let singleDirectionWinsSample = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 4_400, outBytes: 2_260), // +600 B/s in, +600 B/s out (combined 1,200 B/s, neither >= 1 KB/s)
+            "en5": .init(inBytes: 3_100, outBytes: 2_000)  // +1,100 B/s in, +0 B/s out (active download)
+        ],
+        at: tP0.advanced(by: .seconds(4)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = singleDirectionWinsSample {
+        expectEqual(s.networkInfo.bsdName, "en5", "interface with >= 1 KB/s in one direction must beat split sub-floor chatter")
+        expectNear(s.downloadBytesPerSec, 1_700, tolerance: 1e-6, "aggregate download must sum all physical interfaces")
+        expectNear(s.uploadBytesPerSec, 600, tolerance: 1e-6, "aggregate upload must sum all physical interfaces")
+    } else {
+        expect(false, "expected sample on competing-interface tick, got \(singleDirectionWinsSample)")
     }
 
     // 12. Non-physical PrimaryInterface (e.g., VPN utun4) safely falls back to physical IPv4 interface
@@ -1228,6 +1264,44 @@ private func testMenuHeaderViewInteractiveScrubbing() {
     expectEqual(afterExit.downloadText, "30.0 MB/s", "exit must catch up to live buffered download")
     expectEqual(afterExit.badgeText, nil)
 
+    // 4b. Recorded all-zero live history keeps hover freeze intact while advancing elapsed time;
+    //     cleared (all-unrecorded) history immediately releases the freeze while preserving hover on the now-idle window.
+    header.update(snapshot: makeSnapshot(history: history, currentUp: 0, currentDown: 500 * 1024))
+    header.simulateSparklineHover(atPlotX: slot51X)
+    header.update(snapshot: makeSnapshot(history: nextHistory, currentUp: 1024 * 1024, currentDown: 30 * 1024 * 1024))
+    expectEqual(header.debugDisplayState.isFrozen, true)
+    expectNear(header.debugDisplayState.scrubElapsedSeconds ?? -1, 18.0, tolerance: 1e-6)
+
+    let recordedZeroHistory = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 104.0 + Double(i) * 2.0)
+    } // latest timestamp = 222.0
+    header.update(snapshot: makeSnapshot(history: recordedZeroHistory, currentUp: 0, currentDown: 0))
+    let frozenOverZero = header.debugDisplayState
+    expectEqual(frozenOverZero.isFrozen, true, "valid all-zero recorded history must keep active hover freeze")
+    expectEqual(frozenOverZero.isScrubbing, true)
+    expectEqual(frozenOverZero.uploadText, "256 KB/s", "frozen upload must stay locked over recorded zero history")
+    expectEqual(frozenOverZero.downloadText, "12.0 MB/s", "frozen download must stay locked over recorded zero history")
+    expectNear(frozenOverZero.scrubElapsedSeconds ?? -1, 80.0, tolerance: 1e-6, "elapsed time must keep advancing (222 - 142)")
+
+    let clearedHistory = (0..<60).map { _ in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 0)
+    }
+    header.update(snapshot: makeSnapshot(history: clearedHistory, currentUp: 0, currentDown: 0))
+    let unfrozenAfterClear = header.debugDisplayState
+    expectEqual(unfrozenAfterClear.isFrozen, false, "cleared unrecorded history must immediately release stale freeze")
+    expectEqual(unfrozenAfterClear.isScrubbing, true, "pointer hover state must be preserved after history clear")
+    expectEqual(unfrozenAfterClear.hoveredIndex, 51)
+    expectEqual(unfrozenAfterClear.uploadText, "0 KB/s", "stale frozen upload must clear to live idle readout")
+    expectEqual(unfrozenAfterClear.downloadText, "0 KB/s", "stale frozen download must clear to live idle readout")
+    expectEqual(unfrozenAfterClear.isUploadActive, false)
+    expectEqual(unfrozenAfterClear.isDownloadActive, false)
+    expectNear(unfrozenAfterClear.scrubElapsedSeconds ?? -1, 0.0, tolerance: 1e-6, "elapsed time must not rewind to stale frame")
+    expectEqual(unfrozenAfterClear.badgeText, String(format: L("header.span_minutes"), 2))
+
+    // Restore active history for subsequent slot checks
+    header.simulateSparklineExit()
+    header.update(snapshot: makeSnapshot(history: nextHistory, currentUp: 1024 * 1024, currentDown: 30 * 1024 * 1024))
+
     // 5. Unrecorded left-padding slots show muted dashes + no_data badge, and moving between unrecorded slots avoids redundant redraws
     let redrawsBeforeUnrecorded = header.debugSparklineRedrawCount
     header.simulateSparklineHover(atPlotX: plotLeft + 5.0 * stepX)
@@ -1489,6 +1563,132 @@ private func testStatusBarRendererOffscreenRendering() {
     expectEqual(waveAttachment.image.map(imageHasPixels) ?? false, true, "inline wave preview must render visible pixels")
 }
 
+private func extractFormatSpecifiers(from template: String) -> [String] {
+    var result: [String] = []
+    let scalars = Array(template.unicodeScalars)
+    var i = 0
+    while i < scalars.count {
+        if scalars[i] == "%" {
+            if i + 1 < scalars.count && scalars[i + 1] == "%" {
+                i += 2
+                continue
+            }
+            var j = i + 1
+            while j < scalars.count && ("0123456789.-+# *hljztq$".unicodeScalars.contains(scalars[j])) {
+                j += 1
+            }
+            if j < scalars.count {
+                let spec = String(String.UnicodeScalarView(scalars[i...j]))
+                result.append(spec)
+                i = j + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    return result
+}
+
+private func testLocalizationResourcesContract() {
+    let resourcesDir = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Resources", isDirectory: true)
+
+    let locales = ["en", "zh-Hans"]
+    var tables: [String: [String: String]] = [:]
+
+    for locale in locales {
+        let path = resourcesDir
+            .appendingPathComponent("\(locale).lproj", isDirectory: true)
+            .appendingPathComponent("Localizable.strings")
+            .path
+        guard let dict = NSDictionary(contentsOfFile: path) as? [String: String] else {
+            expect(false, "failed to load Localizable.strings for \(locale) at \(path)")
+            return
+        }
+        expect(!dict.isEmpty, "\(locale) Localizable.strings must not be empty")
+        tables[locale] = dict
+    }
+
+    guard let en = tables["en"], let zh = tables["zh-Hans"] else { return }
+
+    let failuresBeforeStaticChecks = failedMessages.count
+
+    // 1. Key sets must match exactly and have no empty values
+    expectEqual(Set(en.keys), Set(zh.keys), "en and zh-Hans Localizable.strings key sets must match")
+    for locale in locales {
+        guard let dict = tables[locale] else { continue }
+        for (key, value) in dict {
+            expect(!value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale) key '\(key)' must not be empty")
+        }
+    }
+
+    // 2. Explicit Swift caller format-specifier contract (catches synchronized bilateral mistakes)
+    let callerFormatContracts: [String: [String]] = [
+        "settings.launch_at_login_error": ["%@"],
+        "header.ago_seconds": ["%d"],
+        "header.ago_half_seconds": ["%@"],
+        "header.ago_minutes": ["%d"],
+        "header.ago_minutes_seconds": ["%d", "%d"],
+        "header.span_seconds": ["%d"],
+        "header.span_minutes": ["%d"],
+        "update.error_body": ["%@"]
+    ]
+    for key in callerFormatContracts.keys {
+        expect(en[key] != nil, "expected formatted key '\(key)' missing from en.lproj")
+        expect(zh[key] != nil, "expected formatted key '\(key)' missing from zh-Hans.lproj")
+    }
+    for locale in locales {
+        guard let dict = tables[locale] else { continue }
+        for (key, value) in dict {
+            let expected = callerFormatContracts[key] ?? []
+            let actual = extractFormatSpecifiers(from: value)
+            expectEqual(actual, expected, "\(locale) key '\(key)' format specifiers must match Swift caller contract")
+        }
+    }
+
+    // Stop before invoking String(format:) if any static resource or specifier check failed,
+    // so broken templates report cleanly instead of trapping or crashing the test runner.
+    guard failedMessages.count == failuresBeforeStaticChecks else { return }
+
+    // 3. Real formatting spot checks against both locale tables
+    expectEqual(en["header.now"], "Now")
+    expectEqual(zh["header.now"], "刚刚")
+    expectEqual(en["header.no_data"], "No data")
+    expectEqual(zh["header.no_data"], "无记录")
+
+    if let fmt = en["header.ago_seconds"] { expectEqual(String(format: fmt, 18), "18s ago") }
+    if let fmt = zh["header.ago_seconds"] { expectEqual(String(format: fmt, 18), "18 秒前") }
+    if let fmt = en["header.ago_half_seconds"] { expectEqual(String(format: fmt, "0.5"), "0.5s ago") }
+    if let fmt = zh["header.ago_half_seconds"] { expectEqual(String(format: fmt, "0.5"), "0.5 秒前") }
+    if let fmt = en["header.ago_minutes"] { expectEqual(String(format: fmt, 2), "2m ago") }
+    if let fmt = zh["header.ago_minutes"] { expectEqual(String(format: fmt, 2), "2 分钟前") }
+    if let fmt = en["header.ago_minutes_seconds"] { expectEqual(String(format: fmt, 1, 14), "1m 14s ago") }
+    if let fmt = zh["header.ago_minutes_seconds"] { expectEqual(String(format: fmt, 1, 14), "1 分 14 秒前") }
+    if let fmt = en["header.span_seconds"] { expectEqual(String(format: fmt, 30), "30s") }
+    if let fmt = zh["header.span_seconds"] { expectEqual(String(format: fmt, 30), "30 秒") }
+    if let fmt = en["header.span_minutes"] { expectEqual(String(format: fmt, 2), "2m") }
+    if let fmt = zh["header.span_minutes"] { expectEqual(String(format: fmt, 2), "2 分钟") }
+
+    if let fmt = en["update.error_body"] {
+        let enErr = String(format: fmt, "timeout")
+        expect(enErr.contains("timeout") && !enErr.contains("%@"), "en update.error_body must substitute argument")
+    }
+    if let fmt = zh["update.error_body"] {
+        let zhErr = String(format: fmt, "timeout")
+        expect(zhErr.contains("timeout") && !zhErr.contains("%@"), "zh-Hans update.error_body must substitute argument")
+    }
+    if let fmt = en["settings.launch_at_login_error"] {
+        let enLoginErr = String(format: fmt, "denied")
+        expect(enLoginErr.contains("denied") && !enLoginErr.contains("%@"), "en settings.launch_at_login_error must substitute argument")
+    }
+    if let fmt = zh["settings.launch_at_login_error"] {
+        let zhLoginErr = String(format: fmt, "denied")
+        expect(zhLoginErr.contains("denied") && !zhLoginErr.contains("%@"), "zh-Hans settings.launch_at_login_error must substitute argument")
+    }
+}
+
 @main
 struct RegressionTests {
     static func main() {
@@ -1499,6 +1699,7 @@ struct RegressionTests {
         testMenuHeaderViewInteractiveScrubbing()
         testSettingsStorePersistenceAndFallbacks()
         testStatusBarRendererOffscreenRendering()
+        testLocalizationResourcesContract()
         testNetworkMonitorSampling()
         testUpdateCheckerVersionsAndParsing()
         testUpdateCheckerStateCallbacks()

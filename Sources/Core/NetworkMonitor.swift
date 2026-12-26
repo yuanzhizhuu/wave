@@ -575,15 +575,17 @@ final class NetworkMonitor {
                 let dOut = Self.sanitizedCounterDelta(current: curr.outBytes, previous: prev.outBytes, dt: dt)
                 totalDeltaIn &+= dIn
                 totalDeltaOut &+= dOut
+                let hasVisibleRate = SpeedFormatter.isActiveRate(Double(dIn) / dt) ||
+                    SpeedFormatter.isActiveRate(Double(dOut) / dt)
                 let combined = dIn &+ dOut
-                if combined > dominantBytes && connectedBSDNames.contains(name) {
+                if hasVisibleRate && combined > dominantBytes && connectedBSDNames.contains(name) {
                     dominantBytes = combined
                     dominantBSD = name
                 }
             }
-            // Require above-noise-floor traffic (>= 1 KB/s) before switching the active interface indicator,
-            // preventing background ARP/mDNS chatter on a secondary interface from flickering header name/IP while idle.
-            if let dominantBSD, Double(dominantBytes) / dt >= SpeedFormatter.noiseFloorBytesPerSec {
+            // Require at least one direction >= noise floor (matching readout & sparkline activity) before switching
+            // the active interface indicator, ranking eligible interfaces by combined throughput.
+            if let dominantBSD {
                 lastActivePhysicalBSDName = dominantBSD
             }
         }

@@ -19,6 +19,12 @@ if [[ "${1:-}" == "--with-icon" ]]; then
     checks+=("$CACHE_DIR/AppIcon.icns")
 fi
 
+shopt -s nullglob
+VIEW_SOURCES=(
+    "$ROOT_DIR"/Sources/Core/*.swift
+    "$ROOT_DIR"/Sources/UI/*.swift
+)
+
 echo "==> Compiling hero preview renderer against real Wave views..."
 swiftc \
     -Onone \
@@ -28,14 +34,7 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
-    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
-    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
-    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
+    "${VIEW_SOURCES[@]}" \
     "$ROOT_DIR/scripts/generate_hero.swift" \
     "$ROOT_DIR/scripts/generate_social_preview.swift" \
     -o "$HERO_BIN"

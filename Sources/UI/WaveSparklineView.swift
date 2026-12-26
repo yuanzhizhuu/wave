@@ -156,7 +156,10 @@ final class WaveSparklineView: NSView {
     func update(points: [SpeedHistoryPoint]) {
         // Freeze the visible frame while hovering over an active waveform so peaks never drift away under the cursor;
         // keep the latest live snapshot buffered for instant catch-up as soon as the cursor exits, while still advancing relative time.
-        if isScrubbing && (cachedHasUploadActivity || cachedHasDownloadActivity) {
+        // Release the freeze immediately if the incoming history has been cleared (no recorded samples) so stale frames never linger.
+        if isScrubbing &&
+            (cachedHasUploadActivity || cachedHasDownloadActivity) &&
+            points.contains(where: \.isRecorded) {
             pendingLivePoints = points
             emitScrubState()
             return
