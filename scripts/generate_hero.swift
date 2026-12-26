@@ -229,7 +229,7 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
     ctx.addPath(outerPath)
     ctx.clip()
 
-    // 1. Misty layered mountain-ridge wallpaper backdrop
+    // 1. Wallpaper backdrop
     ctx.draw(baseWallpaper, in: canvasRect)
 
     // 2. Authentic macOS translucent menu bar (28 pt)
