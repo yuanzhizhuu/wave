@@ -83,7 +83,7 @@ enum WaveSparklineScale {
     /// Maps raw bytes/sec to a single-channel amplitude in `[0, referenceHalfHeight]` (pt).
     /// Invalid, negative, or sub-noise-floor (`< 1024 B/s`) values return `0`; speeds `>= 100 MB/s` cap at `36 pt`.
     static func heightPt(forBytesPerSec bytesPerSec: Double) -> Double {
-        guard bytesPerSec.isFinite, bytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec else {
+        guard SpeedFormatter.isActiveRate(bytesPerSec) else {
             return 0
         }
 
@@ -112,6 +112,55 @@ enum WavePalette {
         isDark
             ? NSColor(srgbRed: 245.0 / 255.0, green: 158.0 / 255.0, blue: 76.0 / 255.0, alpha: 1.0)  // #F59E4C
             : NSColor(srgbRed: 206.0 / 255.0, green: 106.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0) // #CE6A1C
+    }
+}
+
+/// Single source of truth for slot-snapped hover scrubbing: top readout, right-side dim boundary,
+/// reference hairline, and upload/download anchor dots all resolve from the exact selected sample slot.
+struct SparklineScrubSlot: Equatable {
+    let index: Int
+    let x: CGFloat
+    let isUploadActive: Bool
+    let isDownloadActive: Bool
+    let uploadHeightPt: Double
+    let downloadHeightPt: Double
+    let dimsRightSide: Bool
+
+    static func nearestIndex(
+        forX localX: CGFloat,
+        plotLeft: CGFloat,
+        plotRight: CGFloat,
+        pointCount: Int
+    ) -> Int? {
+        guard pointCount >= 2 else { return nil }
+        let clampedX = min(plotRight, max(plotLeft, localX))
+        let span = max(1.0, plotRight - plotLeft)
+        let ratio = (clampedX - plotLeft) / span
+        return min(pointCount - 1, max(0, Int((ratio * CGFloat(pointCount - 1)).rounded())))
+    }
+
+    static func resolve(
+        index: Int,
+        points: [SpeedHistoryPoint],
+        plotLeft: CGFloat,
+        plotRight: CGFloat
+    ) -> SparklineScrubSlot? {
+        guard points.count >= 2, index >= 0, index < points.count else { return nil }
+        let point = points[index]
+        guard point.isRecorded else { return nil }
+        let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
+        let x = plotLeft + CGFloat(index) * stepX
+        let upActive = SpeedFormatter.isActiveRate(point.uploadBytesPerSec)
+        let downActive = SpeedFormatter.isActiveRate(point.downloadBytesPerSec)
+        return SparklineScrubSlot(
+            index: index,
+            x: x,
+            isUploadActive: upActive,
+            isDownloadActive: downActive,
+            uploadHeightPt: upActive ? WaveSparklineScale.heightPt(forBytesPerSec: point.uploadBytesPerSec) : 0,
+            downloadHeightPt: downActive ? WaveSparklineScale.heightPt(forBytesPerSec: point.downloadBytesPerSec) : 0,
+            dimsRightSide: index < points.count - 1
+        )
     }
 }
 
@@ -216,16 +265,16 @@ private final class TopStatusStripView: NSView {
             } else {
                 nextUp = SpeedFormatter.formatRate(scrub.point.uploadBytesPerSec, mode: unitMode, displayStyle: .standard)
                 nextDown = SpeedFormatter.formatRate(scrub.point.downloadBytesPerSec, mode: unitMode, displayStyle: .standard)
-                nextUpActive = scrub.point.uploadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
-                nextDownActive = scrub.point.downloadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
+                nextUpActive = SpeedFormatter.isActiveRate(scrub.point.uploadBytesPerSec)
+                nextDownActive = SpeedFormatter.isActiveRate(scrub.point.downloadBytesPerSec)
                 nextMuted = false
                 nextBadge = Self.formatElapsedBadge(scrub.elapsedSeconds, refreshInterval: refreshInterval)
             }
         } else {
             nextUp = isOffline ? "—" : SpeedFormatter.formatRate(liveUploadBytesPerSec, mode: unitMode, displayStyle: .standard)
             nextDown = isOffline ? "—" : SpeedFormatter.formatRate(liveDownloadBytesPerSec, mode: unitMode, displayStyle: .standard)
-            nextUpActive = !isOffline && liveUploadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
-            nextDownActive = !isOffline && liveDownloadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec
+            nextUpActive = !isOffline && SpeedFormatter.isActiveRate(liveUploadBytesPerSec)
+            nextDownActive = !isOffline && SpeedFormatter.isActiveRate(liveDownloadBytesPerSec)
             nextMuted = isOffline
             nextBadge = nil
         }
@@ -391,13 +440,11 @@ private final class WaveSparklineView: NSView {
     private static let scrubRightOpacityMultiplier: CGFloat = 0.30
     private static let referenceLineWidth: CGFloat = 0.5
     private static let referenceLineAlpha: CGFloat = 0.18
-    private static let offAxisEpsilon: CGFloat = 1e-4
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
     private var points: [SpeedHistoryPoint] = []
     /// Latest live samples buffered while the user is actively scrubbing a non-idle waveform.
     private var pendingLivePoints: [SpeedHistoryPoint]?
-    private var hoveredX: CGFloat?
     private var hoveredIndex: Int?
     private var hasDrawnIdleFrame = false
 
@@ -411,7 +458,7 @@ private final class WaveSparklineView: NSView {
     }
 
     private var isScrubbing: Bool {
-        hoveredX != nil || hoveredIndex != nil
+        hoveredIndex != nil
     }
 
     private var plotHorizontalSpan: (left: CGFloat, right: CGFloat) {
@@ -422,8 +469,8 @@ private final class WaveSparklineView: NSView {
 
     private static func hasActivity(in samples: [SpeedHistoryPoint]) -> Bool {
         for p in samples {
-            if p.downloadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec ||
-               p.uploadBytesPerSec >= SpeedFormatter.noiseFloorBytesPerSec {
+            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) ||
+               SpeedFormatter.isActiveRate(p.uploadBytesPerSec) {
                 return true
             }
         }
@@ -461,8 +508,7 @@ private final class WaveSparklineView: NSView {
     func resetTransientState() {
         pendingLivePoints = nil
         hasDrawnIdleFrame = false
-        if hoveredX != nil || hoveredIndex != nil {
-            hoveredX = nil
+        if hoveredIndex != nil {
             hoveredIndex = nil
             needsDisplay = true
             onScrubChange?(nil)
@@ -497,33 +543,29 @@ private final class WaveSparklineView: NSView {
 
     private func updateHover(from event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(local), points.count >= 2 else {
+        guard bounds.contains(local) else {
             clearHoverIfNeeded()
             return
         }
         let (plotLeft, plotRight) = plotHorizontalSpan
-        let clampedX = min(plotRight, max(plotLeft, local.x))
-        let span = max(1.0, plotRight - plotLeft)
-        let ratio = (clampedX - plotLeft) / span
-        let idx = min(points.count - 1, max(0, Int((ratio * CGFloat(points.count - 1)).rounded())))
+        guard let idx = SparklineScrubSlot.nearestIndex(
+            forX: local.x,
+            plotLeft: plotLeft,
+            plotRight: plotRight,
+            pointCount: points.count
+        ) else {
+            clearHoverIfNeeded()
+            return
+        }
 
-        let xChanged = hoveredX.map { abs($0 - clampedX) > 0.2 } ?? true
-        let idxChanged = (hoveredIndex != idx)
-
-        hoveredX = clampedX
+        guard hoveredIndex != idx else { return }
         hoveredIndex = idx
-
-        if xChanged || idxChanged {
-            needsDisplay = true
-        }
-        if idxChanged {
-            emitScrubState()
-        }
+        needsDisplay = true
+        emitScrubState()
     }
 
     private func clearHoverIfNeeded() {
-        guard hoveredX != nil || hoveredIndex != nil else { return }
-        hoveredX = nil
+        guard hoveredIndex != nil else { return }
         hoveredIndex = nil
         onScrubChange?(nil)
 
@@ -538,12 +580,9 @@ private final class WaveSparklineView: NSView {
             return
         }
         let idx = min(points.count - 1, max(0, rawIdx))
-        var peak: Double = 0
         var latestTimestamp: TimeInterval = 0
-        for p in points {
-            if p.downloadBytesPerSec > peak { peak = p.downloadBytesPerSec }
-            if p.uploadBytesPerSec > peak { peak = p.uploadBytesPerSec }
-            if p.timestamp > latestTimestamp { latestTimestamp = p.timestamp }
+        for p in points where p.timestamp > latestTimestamp {
+            latestTimestamp = p.timestamp
         }
         var referenceTimestamp = latestTimestamp
         if let pending = pendingLivePoints {
@@ -551,7 +590,7 @@ private final class WaveSparklineView: NSView {
                 referenceTimestamp = p.timestamp
             }
         }
-        let isIdleWindow = peak < SpeedFormatter.noiseFloorBytesPerSec
+        let isIdleWindow = !Self.hasActivity(in: points)
         let pt = points[idx]
         let elapsed: TimeInterval
         if !pt.isRecorded {
@@ -584,17 +623,14 @@ private final class WaveSparklineView: NSView {
         let upAxisY = alignedHairlineCoordinate(rawCenterY + halfGap, lineWidth: Self.axisLineWidth, bias: 1, in: ctx)
         let downAxisY = alignedHairlineCoordinate(rawCenterY - halfGap, lineWidth: Self.axisLineWidth, bias: -1, in: ctx)
 
-        var downloadPeak: Double = 0
-        var uploadPeak: Double = 0
+        var hasDownloadActivity = false
+        var hasUploadActivity = false
         for p in points {
-            if p.downloadBytesPerSec > downloadPeak { downloadPeak = p.downloadBytesPerSec }
-            if p.uploadBytesPerSec > uploadPeak { uploadPeak = p.uploadBytesPerSec }
+            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) { hasDownloadActivity = true }
+            if SpeedFormatter.isActiveRate(p.uploadBytesPerSec) { hasUploadActivity = true }
         }
-        let peak = max(downloadPeak, uploadPeak)
-        let hasDownloadActivity = downloadPeak >= SpeedFormatter.noiseFloorBytesPerSec
-        let hasUploadActivity = uploadPeak >= SpeedFormatter.noiseFloorBytesPerSec
 
-        if peak < SpeedFormatter.noiseFloorBytesPerSec || points.count < 2 {
+        if (!hasDownloadActivity && !hasUploadActivity) || points.count < 2 {
             // Identical twin 0.5 pt baselines and left-only 10% fade when completely idle
             hasDrawnIdleFrame = true
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -648,16 +684,15 @@ private final class WaveSparklineView: NSView {
             ? buildChannelPaths(coords: downloadCoords, slopes: downloadSlopes, heightsPt: downloadHeightsPt)
             : nil
 
-        let activeScrub: (x: CGFloat, index: Int)?
-        if let rawX = hoveredX, let rawIdx = hoveredIndex,
-           rawIdx >= 0, rawIdx < points.count, points[rawIdx].isRecorded {
-            activeScrub = (min(plotRight, max(plotLeft, rawX)), rawIdx)
-        } else {
-            activeScrub = nil
+        let activeScrub: SparklineScrubSlot? = hoveredIndex.flatMap { idx in
+            SparklineScrubSlot.resolve(
+                index: idx,
+                points: points,
+                plotLeft: plotLeft,
+                plotRight: plotRight
+            )
         }
-        let splitX: CGFloat? = activeScrub.flatMap { scrub in
-            scrub.x < plotRight - 0.5 ? scrub.x : nil
-        }
+        let splitX: CGFloat? = activeScrub.flatMap { $0.dimsRightSide ? $0.x : nil }
 
         // Layer A: twin baselines + both waveform channels share a single left-edge 10% horizontal fade
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -704,33 +739,23 @@ private final class WaveSparklineView: NSView {
         // Pass 2: Reference line + unclipped full-circle anchor dots (outside left-fade and right-dim layers)
         if let scrub = activeScrub {
             let scrubX = scrub.x
-            let upY = hasUploadActivity
-                ? evaluateSplineY(coords: uploadCoords, slopes: uploadSlopes, atX: scrubX)
-                : upAxisY
-            let downY = hasDownloadActivity
-                ? evaluateSplineY(coords: downloadCoords, slopes: downloadSlopes, atX: scrubX)
-                : downAxisY
-
-            let upOffAxis = (upY - upAxisY) > Self.offAxisEpsilon
-            let downOffAxis = (downAxisY - downY) > Self.offAxisEpsilon
+            let upY = upAxisY + CGFloat(scrub.uploadHeightPt) * heightScale
+            let downY = downAxisY - CGFloat(scrub.downloadHeightPt) * heightScale
 
             // Reference line first: always connects D -> U across the 8 pt center gap (cleanly linking the anchor pair)
-            if abs(upY - downY) > Self.offAxisEpsilon {
-                let alignedX = alignedHairlineCoordinate(scrubX, lineWidth: Self.referenceLineWidth, in: ctx)
-                ctx.saveGState()
-                ctx.move(to: CGPoint(x: alignedX, y: downY))
-                ctx.addLine(to: CGPoint(x: alignedX, y: upY))
-                ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(Self.referenceLineAlpha).cgColor)
-                ctx.setLineWidth(Self.referenceLineWidth)
-                ctx.setLineCap(.butt)
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
+            let alignedX = alignedHairlineCoordinate(scrubX, lineWidth: Self.referenceLineWidth, in: ctx)
+            ctx.saveGState()
+            ctx.move(to: CGPoint(x: alignedX, y: downY))
+            ctx.addLine(to: CGPoint(x: alignedX, y: upY))
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(Self.referenceLineAlpha).cgColor)
+            ctx.setLineWidth(Self.referenceLineWidth)
+            ctx.setLineCap(.butt)
+            ctx.strokePath()
+            ctx.restoreGState()
 
-            // Anchor dots second: each channel independently shows a full colored dot when active
-            // or a quieter smaller gray dot on its own baseline when zero (zero popping or clipping).
+            // Anchor dots second: exact same active/idle truth as the top readout (single source of truth).
             let idleDotColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.45 : 0.35)
-            if upOffAxis {
+            if scrub.isUploadActive {
                 drawCrispAnchorDot(at: CGPoint(x: scrubX, y: upY), color: uploadColor, isDark: isDark, in: ctx)
             } else {
                 drawCrispAnchorDot(
@@ -743,7 +768,7 @@ private final class WaveSparklineView: NSView {
                 )
             }
 
-            if downOffAxis {
+            if scrub.isDownloadActive {
                 drawCrispAnchorDot(at: CGPoint(x: scrubX, y: downY), color: downloadColor, isDark: isDark, in: ctx)
             } else {
                 drawCrispAnchorDot(
@@ -993,34 +1018,6 @@ private final class WaveSparklineView: NSView {
             }
         }
         return (fillPath, strokePath)
-    }
-
-    /// Evaluates the exact cubic Hermite spline y-coordinate at any continuous x along the curve.
-    private func evaluateSplineY(coords: [CGPoint], slopes: [CGFloat], atX x: CGFloat) -> CGFloat {
-        guard let first = coords.first, let last = coords.last, coords.count >= 2, slopes.count == coords.count else {
-            return coords.first?.y ?? 0
-        }
-        if x <= first.x { return first.y }
-        if x >= last.x { return last.y }
-
-        let totalSpan = max(1.0, last.x - first.x)
-        let segmentFloat = (x - first.x) / totalSpan * CGFloat(coords.count - 1)
-        let i = min(coords.count - 2, max(0, Int(floor(segmentFloat))))
-        let p0 = coords[i]
-        let p1 = coords[i + 1]
-        if p0.y == p1.y && slopes[i] == 0 && slopes[i + 1] == 0 {
-            return p0.y
-        }
-        let h = max(1e-6, p1.x - p0.x)
-        let t = min(1.0, max(0.0, (x - p0.x) / h))
-        let t2 = t * t
-        let t3 = t2 * t
-
-        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
-        let h10 = t3 - 2.0 * t2 + t
-        let h01 = -2.0 * t3 + 3.0 * t2
-        let h11 = t3 - t2
-        return h00 * p0.y + h10 * h * slopes[i] + h01 * p1.y + h11 * h * slopes[i + 1]
     }
 
     private func drawMirrorWaveFill(

@@ -58,7 +58,15 @@ private func pumpMainRunLoop(until condition: () -> Bool, timeout: TimeInterval 
 // MARK: - Test Suites
 
 private func testSpeedFormatter() {
-    // Noise floor boundary (1024 B/s)
+    // Noise floor boundary (1024 B/s) — single source of truth shared by formatter, scale, arrows, and scrub dots
+    expectEqual(SpeedFormatter.isActiveRate(0), false)
+    expectEqual(SpeedFormatter.isActiveRate(1023.9), false)
+    expectEqual(SpeedFormatter.isActiveRate(-5000), false)
+    expectEqual(SpeedFormatter.isActiveRate(.nan), false)
+    expectEqual(SpeedFormatter.isActiveRate(.infinity), false)
+    expectEqual(SpeedFormatter.isActiveRate(-.infinity), false)
+    expectEqual(SpeedFormatter.isActiveRate(1024), true)
+
     expectEqual(SpeedFormatter.formatRate(0, mode: .bytes, displayStyle: .standard), "0 KB/s")
     expectEqual(SpeedFormatter.formatRate(1023, mode: .bytes, displayStyle: .standard), "0 KB/s")
     expectEqual(SpeedFormatter.formatRate(1023, mode: .bits, displayStyle: .standard), "0 Kbps")
@@ -175,6 +183,57 @@ private func testWaveSparklineScale() {
         prevHeight = h
         speedKB *= 1.35
     }
+}
+
+private func testSparklineScrubSlot() {
+    let plotLeft: CGFloat = 5.0
+    let plotRight: CGFloat = 241.0 // 59 intervals * 4 pt pitch
+
+    // Build 60 points: unrecorded left padding at index 0, active neighbors around a 0/0 slot at index 30,
+    // and threshold boundary (1024 B/s) at index 59.
+    var points = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: i == 0 ? 0 : Double(i))
+    }
+    points[29] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 2_048, timestamp: 29)
+    points[30] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 30)
+    points[31] = SpeedHistoryPoint(uploadBytesPerSec: 500_000, downloadBytesPerSec: 50_000_000, timestamp: 31)
+    points[59] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 1_023.9, timestamp: 59)
+
+    // Hovering anywhere within +/-1.9 pt of slot 30 snaps strictly to slot 30 (exact x, both dots idle/gray),
+    // never turning the download dot active due to adjacent active samples.
+    let slot30X = plotLeft + 30.0 * 4.0 // 125.0 pt
+    for probeX in [slot30X - 1.5, slot30X, slot30X + 1.5] {
+        let idx = SparklineScrubSlot.nearestIndex(forX: probeX, plotLeft: plotLeft, plotRight: plotRight, pointCount: points.count)
+        expectEqual(idx, 30, "probeX \(probeX) should snap to slot 30")
+        let slot = idx.flatMap { SparklineScrubSlot.resolve(index: $0, points: points, plotLeft: plotLeft, plotRight: plotRight) }
+        expectEqual(slot?.index, 30)
+        expectEqual(slot?.x, slot30X)
+        expectEqual(slot?.isUploadActive, false, "0 KB/s upload slot must keep idle gray dot")
+        expectEqual(slot?.isDownloadActive, false, "0 KB/s download slot must keep idle gray dot even beside active neighbors")
+        expectEqual(slot?.uploadHeightPt, 0)
+        expectEqual(slot?.downloadHeightPt, 0)
+        expectEqual(slot?.dimsRightSide, true)
+    }
+
+    // Unrecorded slot resolves to nil (no dim mask, hairline, or anchor dots)
+    expectEqual(
+        SparklineScrubSlot.resolve(index: 0, points: points, plotLeft: plotLeft, plotRight: plotRight),
+        nil,
+        "unrecorded slot must not render scrub overlay"
+    )
+
+    // Newest slot (59): exact noise-floor boundary (1024 active vs 1023.9 idle) and omits right-side dim mask
+    let latestSlot = SparklineScrubSlot.resolve(index: 59, points: points, plotLeft: plotLeft, plotRight: plotRight)
+    expectEqual(latestSlot?.x, plotRight)
+    expectEqual(latestSlot?.isUploadActive, true)
+    expectEqual(latestSlot?.isDownloadActive, false)
+    expectNear(latestSlot?.uploadHeightPt ?? -1, WaveSparklineScale.heightPt(forBytesPerSec: 1_024), tolerance: 1e-6)
+    expectEqual(latestSlot?.downloadHeightPt, 0)
+    expectEqual(latestSlot?.dimsRightSide, false, "newest slot should not dim right side")
+
+    // Out-of-bounds x clamps cleanly to [0, count - 1]
+    expectEqual(SparklineScrubSlot.nearestIndex(forX: -10, plotLeft: plotLeft, plotRight: plotRight, pointCount: 60), 0)
+    expectEqual(SparklineScrubSlot.nearestIndex(forX: 999, plotLeft: plotLeft, plotRight: plotRight, pointCount: 60), 59)
 }
 
 private func testNetworkMonitorSampling() {
@@ -569,6 +628,7 @@ struct RegressionTests {
         testSpeedFormatter()
         testSpeedHistoryBuffer()
         testWaveSparklineScale()
+        testSparklineScrubSlot()
         testNetworkMonitorSampling()
         testUpdateCheckerVersionsAndParsing()
         testUpdateCheckerStateCallbacks()

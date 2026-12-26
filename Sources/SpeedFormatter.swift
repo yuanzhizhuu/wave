@@ -31,6 +31,12 @@ enum SpeedFormatter {
     /// Upper clamp preventing Int64 rounding overflow on corrupted kernel counter deltas (`1 PB/s`).
     private static let maxFormattableBytesPerSec: Double = 1e15
 
+    /// Single source of truth for whether a raw rate crosses the `1 KB/s` (`1,024 B/s`) noise floor.
+    /// Shared across formatted readouts, sparkline amplitudes, status arrows, and hover anchor dots.
+    static func isActiveRate(_ bytesPerSec: Double) -> Bool {
+        bytesPerSec.isFinite && bytesPerSec >= noiseFloorBytesPerSec
+    }
+
     /// Formats bytes per second into compact menu bar strings using pure Swift integer math.
     /// Standard mode preserves the exact original format (`KB/s`, `Kbps`, 1023.5 byte rollover).
     /// Compact mode uses single-letter units (`K`, `M`, `G`) and rolls over at 999.5 for crisp 3-digit visual rhythm.
@@ -40,7 +46,7 @@ enum SpeedFormatter {
         displayStyle: DisplayStyle = .standard
     ) -> String {
         let compact = (displayStyle == .compact)
-        guard bytesPerSec.isFinite, bytesPerSec >= noiseFloorBytesPerSec else {
+        guard isActiveRate(bytesPerSec) else {
             switch (mode, compact) {
             case (.bytes, false): return "0 KB/s"
             case (.bits, false): return "0 Kbps"
