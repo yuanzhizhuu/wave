@@ -36,6 +36,9 @@ final class UpdateChecker {
     private static let lastAutoPromptedVersionKey = "wave.update.lastAutoPromptedVersion"
     static let automaticCheckInterval: TimeInterval = 24 * 60 * 60
     static let failureRetryInterval: TimeInterval = 60 * 60
+    /// Short freshness window so repeated clicks reuse a brand-new result instantly while stale caches re-check for newer releases.
+    static let cachedReleaseFreshnessInterval: TimeInterval = 5 * 60
+    private static let notesEnrichmentTimeout: TimeInterval = 2.0
 
     /// Invoked on the main thread whenever the next automatic check timer should be rescheduled.
     var onScheduleNextCheck: ((TimeInterval) -> Void)?
@@ -55,6 +58,7 @@ final class UpdateChecker {
     private let customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)?
     private(set) var isChecking = false
     private(set) var availableRelease: ReleaseInfo?
+    private var availableReleaseCheckedAt: TimeInterval?
     private var pendingCompletions: [(UpdateCheckResult) -> Void] = []
 
     var currentVersion: String {
@@ -89,6 +93,19 @@ final class UpdateChecker {
         defaults.set(version, forKey: Self.lastAutoPromptedVersionKey)
     }
 
+    /// Returns the cached available release only when it is unskipped and still within `cachedReleaseFreshnessInterval`.
+    /// Older cached entries return `nil` so explicit user clicks re-check GitHub for an even newer release.
+    func freshAvailableRelease(now: TimeInterval = Date().timeIntervalSince1970) -> ReleaseInfo? {
+        guard let release = availableRelease,
+              skippedVersion != release.version,
+              let checkedAt = availableReleaseCheckedAt,
+              now >= checkedAt,
+              (now - checkedAt) < Self.cachedReleaseFreshnessInterval else {
+            return nil
+        }
+        return release
+    }
+
     init(
         defaults: UserDefaults = .standard,
         customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)? = nil
@@ -97,13 +114,16 @@ final class UpdateChecker {
         self.customCheckRunner = customCheckRunner
     }
 
-    private static func makeEphemeralConfiguration() -> URLSessionConfiguration {
+    private static func makeEphemeralConfiguration(
+        requestTimeout: TimeInterval = 10,
+        resourceTimeout: TimeInterval = 15
+    ) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieStorage = nil
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
         return config
     }
 
@@ -218,11 +238,16 @@ final class UpdateChecker {
 
     private func enrichWithReleaseNotes(for release: ReleaseInfo) {
         var request = URLRequest(url: Self.latestAPIURL)
-        request.timeoutInterval = 4
+        request.timeoutInterval = Self.notesEnrichmentTimeout
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Wave/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let apiSession = URLSession(configuration: Self.makeEphemeralConfiguration())
+        let apiSession = URLSession(
+            configuration: Self.makeEphemeralConfiguration(
+                requestTimeout: Self.notesEnrichmentTimeout,
+                resourceTimeout: Self.notesEnrichmentTimeout + 0.5
+            )
+        )
         let task = apiSession.dataTask(with: request) { [weak self] data, response, _ in
             guard let self else { return }
             if let http = response as? HTTPURLResponse,
@@ -273,15 +298,18 @@ final class UpdateChecker {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isChecking = false
+            let now = Date().timeIntervalSince1970
             let nextDelay: TimeInterval
             switch result {
             case .updateAvailable(let release):
-                self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastSilentCheckKey)
+                self.defaults.set(now, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = release
+                self.availableReleaseCheckedAt = now
                 nextDelay = Self.automaticCheckInterval
             case .upToDate:
-                self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastSilentCheckKey)
+                self.defaults.set(now, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = nil
+                self.availableReleaseCheckedAt = nil
                 nextDelay = Self.automaticCheckInterval
             case .failed:
                 nextDelay = Self.failureRetryInterval
@@ -304,6 +332,9 @@ final class UpdateChecker {
         let rawTag = String(location[range.upperBound...])
             .split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
         let decodedTag = rawTag.removingPercentEncoding ?? rawTag
+        if isPrereleaseTag(decodedTag) {
+            return .upToDate(currentVersion: currentVersion)
+        }
         let remoteVersion = normalizeVersion(decodedTag)
         guard let comparison = compareVersions(remoteVersion, currentVersion) else {
             return .failed("Unrecognized version format")
@@ -369,6 +400,17 @@ final class UpdateChecker {
         return .upToDate(currentVersion: currentVersion)
     }
 
+    static func isPrereleaseTag(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        guard let dashIndex = s.firstIndex(of: "-"), dashIndex > s.startIndex else {
+            return false
+        }
+        return true
+    }
+
     static func normalizeVersion(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.hasPrefix("v") || s.hasPrefix("V") {
@@ -406,7 +448,8 @@ final class UpdateChecker {
         return 0
     }
 
-    private static func summarizeNotes(_ raw: String) -> String {
+    static func summarizeNotes(_ raw: String) -> String {
+        let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#)
         let lines = raw
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -420,6 +463,14 @@ final class UpdateChecker {
                 var cleaned = line
                     .replacingOccurrences(of: "**", with: "")
                     .replacingOccurrences(of: "`", with: "")
+                if let linkRegex {
+                    let fullRange = NSRange(cleaned.startIndex..., in: cleaned)
+                    cleaned = linkRegex.stringByReplacingMatches(
+                        in: cleaned,
+                        range: fullRange,
+                        withTemplate: "$1"
+                    )
+                }
                 if cleaned.hasPrefix("- ") {
                     cleaned = "• " + cleaned.dropFirst(2)
                 }

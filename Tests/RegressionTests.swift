@@ -183,57 +183,82 @@ private func testWaveSparklineScale() {
         prevHeight = h
         speedKB *= 1.35
     }
+    // Round-trip analytic inverse of log scale and sub-noise-floor clamping
+    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: 0), 0)
+    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: 0.1), 0, "sub-1 KB/s height must clamp to 0")
+    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.minActiveHeightPt - 0.01), 0)
+    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.minActiveHeightPt), 1024.0, tolerance: 1e-3)
+    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.heightPt(forBytesPerSec: 1.0 * mb)), 1.0 * mb, tolerance: 1.0)
+    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: 36.0), 100.0 * mb, tolerance: 1.0)
 }
 
-private func testSparklineScrubSlot() {
+private func testSparklineScrubSample() {
     let plotLeft: CGFloat = 5.0
     let plotRight: CGFloat = 241.0 // 59 intervals * 4 pt pitch
 
-    // Build 60 points: unrecorded left padding at index 0, active neighbors around a 0/0 slot at index 30,
-    // and threshold boundary (1024 B/s) at index 59.
+    // Build 60 points: unrecorded left padding at index 0, low-speed download tail (2 KB/s) at 29,
+    // 0/0 slot at 30, steep cliff at 31, >100 MB/s plateau at 40..41, and exact 1 KB/s boundary at 59.
     var points = (0..<60).map { i in
         SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: i == 0 ? 0 : Double(i))
     }
     points[29] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 2_048, timestamp: 29)
     points[30] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 30)
     points[31] = SpeedHistoryPoint(uploadBytesPerSec: 500_000, downloadBytesPerSec: 50_000_000, timestamp: 31)
+    points[40] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 200_000_000, timestamp: 40)
+    points[41] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 260_000_000, timestamp: 41)
     points[59] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 1_023.9, timestamp: 59)
 
-    // Hovering anywhere within +/-1.9 pt of slot 30 snaps strictly to slot 30 (exact x, both dots idle/gray),
-    // never turning the download dot active due to adjacent active samples.
     let slot30X = plotLeft + 30.0 * 4.0 // 125.0 pt
-    for probeX in [slot30X - 1.5, slot30X, slot30X + 1.5] {
-        let idx = SparklineScrubSlot.nearestIndex(forX: probeX, plotLeft: plotLeft, plotRight: plotRight, pointCount: points.count)
-        expectEqual(idx, 30, "probeX \(probeX) should snap to slot 30")
-        let slot = idx.flatMap { SparklineScrubSlot.resolve(index: $0, points: points, plotLeft: plotLeft, plotRight: plotRight) }
-        expectEqual(slot?.index, 30)
-        expectEqual(slot?.x, slot30X)
-        expectEqual(slot?.isUploadActive, false, "0 KB/s upload slot must keep idle gray dot")
-        expectEqual(slot?.isDownloadActive, false, "0 KB/s download slot must keep idle gray dot even beside active neighbors")
-        expectEqual(slot?.uploadHeightPt, 0)
-        expectEqual(slot?.downloadHeightPt, 0)
-        expectEqual(slot?.dimsRightSide, true)
+
+    // 1. Continuous silky cursor x is preserved (no 4 pt stepping), while sub-1 KB/s spline tail near slot 30
+    //    stays strictly 0 KB/s with a quiet gray dot on the baseline (the exact screenshot bug).
+    let tailX = slot30X - 1.2 // t = 0.7 on segment [29, 30], spline height ~0.16 pt (< 0.3716 pt)
+    let tailSample = SparklineScrubSample.resolve(atX: tailX, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectEqual(tailSample?.x, tailX, "continuous x must be preserved for silky scrubbing")
+    expectEqual(tailSample?.isUploadActive, false)
+    expectEqual(tailSample?.isDownloadActive, false, "sub-1 KB/s tail must keep idle gray dot")
+    expectEqual(tailSample?.downloadBytesPerSec, 0)
+    expectEqual(tailSample?.downloadHeightPt, 0)
+    expectEqual(tailSample?.dimsRightSide, true)
+
+    // 2. Across the entire steep cliff [30, 31], dot active state and formatted readout stay 100% locked at every sub-pixel x.
+    for step in 0...20 {
+        let probeX = slot30X + CGFloat(step) * 0.2
+        let s = SparklineScrubSample.resolve(atX: probeX, plotLeft: plotLeft, plotRight: plotRight, points: points)!
+        expectEqual(s.x, probeX)
+        expectEqual(s.isUploadActive, SpeedFormatter.isActiveRate(s.uploadBytesPerSec), "upload dot and readout must never disagree")
+        expectEqual(s.isDownloadActive, SpeedFormatter.isActiveRate(s.downloadBytesPerSec), "download dot and readout must never disagree")
+        if !s.isDownloadActive {
+            expectEqual(s.downloadHeightPt, 0, "idle dot must sit cleanly on baseline")
+            expectEqual(SpeedFormatter.formatRate(s.downloadBytesPerSec), "0 KB/s")
+        } else {
+            expect(s.downloadHeightPt >= WaveSparklineScale.minActiveHeightPt - 1e-9, "active dot must be above 1 KB/s floor")
+            expect(SpeedFormatter.formatRate(s.downloadBytesPerSec) != "0 KB/s", "active dot must never display 0 KB/s")
+        }
     }
 
-    // Unrecorded slot resolves to nil (no dim mask, hairline, or anchor dots)
+    // 3. Exact >100 MB/s plateau preservation at slot centers and mid-segment
+    let slot40X = plotLeft + 40.0 * 4.0
+    let p40 = SparklineScrubSample.resolve(atX: slot40X, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectNear(p40?.downloadBytesPerSec ?? 0, 200_000_000, tolerance: 1.0, "exact >100 MB/s slot value must be preserved")
+    let p40Mid = SparklineScrubSample.resolve(atX: slot40X + 2.0, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectNear(p40Mid?.downloadBytesPerSec ?? 0, 230_000_000, tolerance: 1.0, "mid-plateau >100 MB/s speed should blend cleanly")
+
+    // 4. Unrecorded left-padding returns nil
     expectEqual(
-        SparklineScrubSlot.resolve(index: 0, points: points, plotLeft: plotLeft, plotRight: plotRight),
+        SparklineScrubSample.resolve(atX: plotLeft, plotLeft: plotLeft, plotRight: plotRight, points: points),
         nil,
         "unrecorded slot must not render scrub overlay"
     )
 
-    // Newest slot (59): exact noise-floor boundary (1024 active vs 1023.9 idle) and omits right-side dim mask
-    let latestSlot = SparklineScrubSlot.resolve(index: 59, points: points, plotLeft: plotLeft, plotRight: plotRight)
-    expectEqual(latestSlot?.x, plotRight)
-    expectEqual(latestSlot?.isUploadActive, true)
-    expectEqual(latestSlot?.isDownloadActive, false)
-    expectNear(latestSlot?.uploadHeightPt ?? -1, WaveSparklineScale.heightPt(forBytesPerSec: 1_024), tolerance: 1e-6)
-    expectEqual(latestSlot?.downloadHeightPt, 0)
-    expectEqual(latestSlot?.dimsRightSide, false, "newest slot should not dim right side")
-
-    // Out-of-bounds x clamps cleanly to [0, count - 1]
-    expectEqual(SparklineScrubSlot.nearestIndex(forX: -10, plotLeft: plotLeft, plotRight: plotRight, pointCount: 60), 0)
-    expectEqual(SparklineScrubSlot.nearestIndex(forX: 999, plotLeft: plotLeft, plotRight: plotRight, pointCount: 60), 59)
+    // 5. Rightmost boundary (slot 59): exact 1 KB/s active vs 1023.9 B/s idle, and omits right-side dim mask
+    let latest = SparklineScrubSample.resolve(atX: plotRight, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectEqual(latest?.x, plotRight)
+    expectEqual(latest?.isUploadActive, true)
+    expectEqual(latest?.isDownloadActive, false)
+    expectNear(latest?.uploadBytesPerSec ?? 0, 1_024, tolerance: 1e-3)
+    expectEqual(latest?.downloadBytesPerSec, 0)
+    expectEqual(latest?.dimsRightSide, false, "rightmost edge should not dim right side")
 }
 
 private func testNetworkMonitorSampling() {
@@ -531,6 +556,25 @@ private func testUpdateCheckerVersionsAndParsing() {
     } else {
         expect(false, "expected fallback safeURL on untrusted host")
     }
+
+    // Prerelease tags in redirects must not be promoted as stable releases
+    let prerelease = UpdateChecker.parseRedirectLocation(
+        "https://github.com/yuanzhizhuu/wave/releases/tag/v2.5.0-beta.1",
+        currentVersion: "2.4.2"
+    )
+    if case .upToDate(let current) = prerelease {
+        expectEqual(current, "2.4.2")
+    } else {
+        expect(false, "prerelease redirect tag must be ignored as upToDate")
+    }
+
+    // Release notes sanitizer strips markdown links, bold, inline code, headings, and blockquotes
+    let summarized = UpdateChecker.summarizeNotes("""
+    ### What's Changed
+    - **Smooth Scrubbing**: Download [Wave.dmg](https://example.com/Wave.dmg) for `v2.4.3`.
+    > Ad-hoc signing note
+    """)
+    expectEqual(summarized, "• Smooth Scrubbing: Download Wave.dmg for v2.4.3.")
 }
 
 private func testUpdateCheckerStateCallbacks() {
@@ -620,6 +664,17 @@ private func testUpdateCheckerStateCallbacks() {
     expectEqual(seenAvailableAtFinish, expectedRelease, "availableRelease must be updated before finish callback")
     expectEqual(autoGotRelease, expectedRelease)
     expectEqual(manualGotRelease, expectedRelease)
+
+    // 4. Cached availableRelease is fresh right away, expires after cachedReleaseFreshnessInterval, and hides when skipped
+    let now = Date().timeIntervalSince1970
+    expectEqual(checker1.freshAvailableRelease(now: now + 60), expectedRelease, "cache should remain fresh within 5 minutes")
+    expectEqual(
+        checker1.freshAvailableRelease(now: now + UpdateChecker.cachedReleaseFreshnessInterval + 1),
+        nil,
+        "stale cached release should return nil so explicit clicks re-check GitHub"
+    )
+    checker1.skipVersion(expectedRelease.version)
+    expectEqual(checker1.freshAvailableRelease(now: now + 10), nil, "skipped release must not short-circuit manual check")
 }
 
 @main
@@ -628,7 +683,7 @@ struct RegressionTests {
         testSpeedFormatter()
         testSpeedHistoryBuffer()
         testWaveSparklineScale()
-        testSparklineScrubSlot()
+        testSparklineScrubSample()
         testNetworkMonitorSampling()
         testUpdateCheckerVersionsAndParsing()
         testUpdateCheckerStateCallbacks()

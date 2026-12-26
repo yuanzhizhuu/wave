@@ -1379,8 +1379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func handleCheckUpdatesClick() {
-        if let release = updateChecker.availableRelease,
-           updateChecker.skippedVersion != release.version {
+        if let release = updateChecker.freshAvailableRelease() {
             presentUpdateAvailableWindow(release)
             return
         }

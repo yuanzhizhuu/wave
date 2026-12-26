@@ -79,6 +79,9 @@ enum WaveSparklineScale {
     static let sensitivityBytesPerSec: Double = 10.0 * 1024.0
     static let maxPlottedBytesPerSec: Double = 100.0 * 1024.0 * 1024.0
     private static let logDenominator: Double = log1p(maxPlottedBytesPerSec / sensitivityBytesPerSec)
+    /// Exact plotted height of the `1 KB/s` (`1,024 B/s`) noise floor (`~0.371573 pt`),
+    /// serving as the derived threshold between quiet on-axis idle and active colored anchor dots during continuous scrubbing.
+    static let minActiveHeightPt: Double = heightPt(forBytesPerSec: SpeedFormatter.noiseFloorBytesPerSec)
 
     /// Maps raw bytes/sec to a single-channel amplitude in `[0, referenceHalfHeight]` (pt).
     /// Invalid, negative, or sub-noise-floor (`< 1024 B/s`) values return `0`; speeds `>= 100 MB/s` cap at `36 pt`.
@@ -90,6 +93,43 @@ enum WaveSparklineScale {
         let clamped = min(bytesPerSec, maxPlottedBytesPerSec)
         let h = referenceHalfHeight * log1p(clamped / sensitivityBytesPerSec) / logDenominator
         return min(referenceHalfHeight, max(0.0, h))
+    }
+
+    /// Exact analytic inverse of `heightPt(forBytesPerSec:)` across `[minActiveHeightPt, referenceHalfHeight]`.
+    /// Heights below `minActiveHeightPt` (`< 1 KB/s`) return `0`.
+    static func bytesPerSec(forHeightPt heightPt: Double) -> Double {
+        guard heightPt.isFinite, heightPt >= minActiveHeightPt - 1e-9 else {
+            return 0
+        }
+        let clamped = min(referenceHalfHeight, max(minActiveHeightPt, heightPt))
+        let raw = sensitivityBytesPerSec * expm1((clamped / referenceHalfHeight) * logDenominator)
+        return max(SpeedFormatter.noiseFloorBytesPerSec, min(maxPlottedBytesPerSec, raw))
+    }
+
+    /// Resolves the continuous speed corresponding to a spline height between two adjacent raw samples,
+    /// preserving exact raw sample values at slot centers and on `> 100 MB/s` capped plateaus while snapping sub-`1 KB/s` heights to `0`.
+    static func evaluatedRate(
+        heightPt: Double,
+        leftRate: Double,
+        rightRate: Double,
+        t: Double
+    ) -> Double {
+        guard heightPt.isFinite, heightPt >= minActiveHeightPt - 1e-9 else {
+            return 0
+        }
+        if t <= 1e-6 {
+            return SpeedFormatter.isActiveRate(leftRate) ? leftRate : 0
+        }
+        if t >= 1.0 - 1e-6 {
+            return SpeedFormatter.isActiveRate(rightRate) ? rightRate : 0
+        }
+        if heightPt >= referenceHalfHeight - 1e-6,
+           max(leftRate, rightRate) > maxPlottedBytesPerSec {
+            let a = max(maxPlottedBytesPerSec, leftRate)
+            let b = max(maxPlottedBytesPerSec, rightRate)
+            return a + (b - a) * t
+        }
+        return bytesPerSec(forHeightPt: heightPt)
     }
 
     /// Maps raw bytes/sec to a normalized single-channel amplitude ratio in `[0, 1]` relative to `referenceHalfHeight`.
@@ -115,59 +155,172 @@ enum WavePalette {
     }
 }
 
-/// Single source of truth for slot-snapped hover scrubbing: top readout, right-side dim boundary,
-/// reference hairline, and upload/download anchor dots all resolve from the exact selected sample slot.
-struct SparklineScrubSlot: Equatable {
-    let index: Int
+/// Single source of truth for continuous silky hover scrubbing:
+/// evaluates the exact Fritsch-Carlson monotone cubic Hermite curve at continuous `x` so the vertical hairline,
+/// right-side dim split, anchor dots, and top speed readout glide smoothly in 100% lockstep without `0 KB/s` / active-dot mismatches.
+struct SparklineScrubSample: Equatable {
     let x: CGFloat
+    let nearestIndex: Int
+    let uploadBytesPerSec: Double
+    let downloadBytesPerSec: Double
     let isUploadActive: Bool
     let isDownloadActive: Bool
     let uploadHeightPt: Double
     let downloadHeightPt: Double
     let dimsRightSide: Bool
 
-    static func nearestIndex(
-        forX localX: CGFloat,
-        plotLeft: CGFloat,
-        plotRight: CGFloat,
-        pointCount: Int
-    ) -> Int? {
-        guard pointCount >= 2 else { return nil }
-        let clampedX = min(plotRight, max(plotLeft, localX))
-        let span = max(1.0, plotRight - plotLeft)
-        let ratio = (clampedX - plotLeft) / span
-        return min(pointCount - 1, max(0, Int((ratio * CGFloat(pointCount - 1)).rounded())))
+    /// Computes Fritsch-Carlson monotone cubic Hermite slopes for uniformly spaced values (`dx = 1`),
+    /// guaranteeing zero overshoot and bit-for-bit parity between rendered Bézier curves and hover evaluation.
+    static func computeMonotoneUnitSlopes(values: [Double]) -> [Double] {
+        let n = values.count
+        guard n >= 2 else { return Array(repeating: 0, count: n) }
+
+        var deltas = [Double](repeating: 0, count: n - 1)
+        var slopes = [Double](repeating: 0, count: n)
+
+        for i in 0..<(n - 1) {
+            deltas[i] = values[i + 1] - values[i]
+        }
+
+        slopes[0] = deltas[0]
+        slopes[n - 1] = deltas[n - 2]
+        for i in 1..<(n - 1) {
+            if deltas[i - 1] * deltas[i] <= 0 {
+                slopes[i] = 0
+            } else {
+                slopes[i] = (deltas[i - 1] + deltas[i]) * 0.5
+            }
+        }
+
+        for i in 0..<(n - 1) {
+            if abs(deltas[i]) < 1e-9 {
+                slopes[i] = 0
+                slopes[i + 1] = 0
+            } else {
+                let a = slopes[i] / deltas[i]
+                let b = slopes[i + 1] / deltas[i]
+                let sq = a * a + b * b
+                if sq > 9.0 {
+                    let scale = 3.0 / sqrt(sq)
+                    slopes[i] = scale * a * deltas[i]
+                    slopes[i + 1] = scale * b * deltas[i]
+                }
+            }
+        }
+        return slopes
+    }
+
+    /// Evaluates the monotone cubic Hermite height (pt) at any continuous segment index `position ∈ [0, n - 1]`.
+    static func evaluateHeight(
+        values: [Double],
+        unitSlopes: [Double],
+        atSegmentPosition position: Double
+    ) -> Double {
+        guard values.count >= 2, unitSlopes.count == values.count else {
+            return values.first ?? 0
+        }
+        if position <= 0 { return values[0] }
+        let lastIndex = values.count - 1
+        if position >= Double(lastIndex) { return values[lastIndex] }
+
+        let i = min(lastIndex - 1, max(0, Int(floor(position))))
+        let t = min(1.0, max(0.0, position - Double(i)))
+        let y0 = values[i]
+        let y1 = values[i + 1]
+        if y0 == y1 && unitSlopes[i] == 0 && unitSlopes[i + 1] == 0 {
+            return y0
+        }
+
+        let t2 = t * t
+        let t3 = t2 * t
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+        let h10 = t3 - 2.0 * t2 + t
+        let h01 = -2.0 * t3 + 3.0 * t2
+        let h11 = t3 - t2
+        return max(0.0, h00 * y0 + h10 * unitSlopes[i] + h01 * y1 + h11 * unitSlopes[i + 1])
     }
 
     static func resolve(
-        index: Int,
-        points: [SpeedHistoryPoint],
+        atX localX: CGFloat,
         plotLeft: CGFloat,
-        plotRight: CGFloat
-    ) -> SparklineScrubSlot? {
-        guard points.count >= 2, index >= 0, index < points.count else { return nil }
-        let point = points[index]
-        guard point.isRecorded else { return nil }
-        let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
-        let x = plotLeft + CGFloat(index) * stepX
-        let upActive = SpeedFormatter.isActiveRate(point.uploadBytesPerSec)
-        let downActive = SpeedFormatter.isActiveRate(point.downloadBytesPerSec)
-        return SparklineScrubSlot(
-            index: index,
-            x: x,
+        plotRight: CGFloat,
+        points: [SpeedHistoryPoint],
+        uploadHeightsPt: [Double],
+        uploadUnitSlopes: [Double],
+        downloadHeightsPt: [Double],
+        downloadUnitSlopes: [Double]
+    ) -> SparklineScrubSample? {
+        guard points.count >= 2 else { return nil }
+        let clampedX = min(plotRight, max(plotLeft, localX))
+        let span = max(1.0, plotRight - plotLeft)
+        let position = Double((clampedX - plotLeft) / span) * Double(points.count - 1)
+        let nearestIdx = min(points.count - 1, max(0, Int(position.rounded())))
+        guard points[nearestIdx].isRecorded else { return nil }
+
+        let i = min(points.count - 2, max(0, Int(floor(position))))
+        let t = min(1.0, max(0.0, position - Double(i)))
+
+        let rawUpH = uploadHeightsPt.count == points.count
+            ? evaluateHeight(values: uploadHeightsPt, unitSlopes: uploadUnitSlopes, atSegmentPosition: position)
+            : 0
+        let rawDownH = downloadHeightsPt.count == points.count
+            ? evaluateHeight(values: downloadHeightsPt, unitSlopes: downloadUnitSlopes, atSegmentPosition: position)
+            : 0
+
+        let upRate = WaveSparklineScale.evaluatedRate(
+            heightPt: rawUpH,
+            leftRate: points[i].uploadBytesPerSec,
+            rightRate: points[i + 1].uploadBytesPerSec,
+            t: t
+        )
+        let downRate = WaveSparklineScale.evaluatedRate(
+            heightPt: rawDownH,
+            leftRate: points[i].downloadBytesPerSec,
+            rightRate: points[i + 1].downloadBytesPerSec,
+            t: t
+        )
+
+        let upActive = SpeedFormatter.isActiveRate(upRate)
+        let downActive = SpeedFormatter.isActiveRate(downRate)
+        return SparklineScrubSample(
+            x: clampedX,
+            nearestIndex: nearestIdx,
+            uploadBytesPerSec: upRate,
+            downloadBytesPerSec: downRate,
             isUploadActive: upActive,
             isDownloadActive: downActive,
-            uploadHeightPt: upActive ? WaveSparklineScale.heightPt(forBytesPerSec: point.uploadBytesPerSec) : 0,
-            downloadHeightPt: downActive ? WaveSparklineScale.heightPt(forBytesPerSec: point.downloadBytesPerSec) : 0,
-            dimsRightSide: index < points.count - 1
+            uploadHeightPt: upActive ? rawUpH : 0,
+            downloadHeightPt: downActive ? rawDownH : 0,
+            dimsRightSide: clampedX < plotRight - 0.5
+        )
+    }
+
+    static func resolve(
+        atX localX: CGFloat,
+        plotLeft: CGFloat,
+        plotRight: CGFloat,
+        points: [SpeedHistoryPoint]
+    ) -> SparklineScrubSample? {
+        let upH = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
+        let downH = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
+        return resolve(
+            atX: localX,
+            plotLeft: plotLeft,
+            plotRight: plotRight,
+            points: points,
+            uploadHeightsPt: upH,
+            uploadUnitSlopes: computeMonotoneUnitSlopes(values: upH),
+            downloadHeightsPt: downH,
+            downloadUnitSlopes: computeMonotoneUnitSlopes(values: downH)
         )
     }
 }
 
-/// Scrubbing payload emitted by `WaveSparklineView` when hovering over a sample slot.
+/// Scrubbing payload emitted by `WaveSparklineView` when hovering across the sparkline.
 private struct SparklineScrubState: Equatable {
-    let index: Int
-    let point: SpeedHistoryPoint
+    let isRecorded: Bool
+    let uploadBytesPerSec: Double
+    let downloadBytesPerSec: Double
     /// Elapsed seconds relative to the newest recorded point (`< 0` marks unrecorded left-padding slots).
     let elapsedSeconds: TimeInterval
     let isIdleWindow: Bool
@@ -255,7 +408,7 @@ private final class TopStatusStripView: NSView {
                 nextDownActive = false
                 nextMuted = isOffline
                 nextBadge = Self.formatWindowSpan(windowSeconds)
-            } else if !scrub.point.isRecorded {
+            } else if !scrub.isRecorded {
                 nextUp = "—"
                 nextDown = "—"
                 nextUpActive = false
@@ -263,10 +416,10 @@ private final class TopStatusStripView: NSView {
                 nextMuted = true
                 nextBadge = L("header.no_data")
             } else {
-                nextUp = SpeedFormatter.formatRate(scrub.point.uploadBytesPerSec, mode: unitMode, displayStyle: .standard)
-                nextDown = SpeedFormatter.formatRate(scrub.point.downloadBytesPerSec, mode: unitMode, displayStyle: .standard)
-                nextUpActive = SpeedFormatter.isActiveRate(scrub.point.uploadBytesPerSec)
-                nextDownActive = SpeedFormatter.isActiveRate(scrub.point.downloadBytesPerSec)
+                nextUp = SpeedFormatter.formatRate(scrub.uploadBytesPerSec, mode: unitMode, displayStyle: .standard)
+                nextDown = SpeedFormatter.formatRate(scrub.downloadBytesPerSec, mode: unitMode, displayStyle: .standard)
+                nextUpActive = SpeedFormatter.isActiveRate(scrub.uploadBytesPerSec)
+                nextDownActive = SpeedFormatter.isActiveRate(scrub.downloadBytesPerSec)
                 nextMuted = false
                 nextBadge = Self.formatElapsedBadge(scrub.elapsedSeconds, refreshInterval: refreshInterval)
             }
@@ -424,7 +577,7 @@ private final class TopStatusStripView: NSView {
 
 /// Borderless symmetric dual-baseline mirror sparkline floating directly on macOS Liquid Glass:
 /// twin 0.5 pt pixel-symmetric baselines separated by an 8 pt breathing channel (`36 pt` upload upward + `8 pt` gap + `36 pt` download downward),
-/// shared `36 pt` logarithmic scale (`WaveSparklineScale`), two-stop outward fills, and hover freeze scrubbing with unmodified raw sample readouts.
+/// shared `36 pt` logarithmic scale (`WaveSparklineScale`), two-stop outward fills, and silky continuous hover freeze scrubbing.
 private final class WaveSparklineView: NSView {
     var onScrubChange: ((SparklineScrubState?) -> Void)?
 
@@ -443,9 +596,16 @@ private final class WaveSparklineView: NSView {
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
     private var points: [SpeedHistoryPoint] = []
+    /// Cached per-channel heights and unit-spaced monotone slopes updated only when `points` changes (O(1) during silky scrubbing).
+    private var cachedUploadHeightsPt: [Double] = []
+    private var cachedUploadUnitSlopes: [Double] = []
+    private var cachedDownloadHeightsPt: [Double] = []
+    private var cachedDownloadUnitSlopes: [Double] = []
+    private var cachedHasUploadActivity = false
+    private var cachedHasDownloadActivity = false
     /// Latest live samples buffered while the user is actively scrubbing a non-idle waveform.
     private var pendingLivePoints: [SpeedHistoryPoint]?
-    private var hoveredIndex: Int?
+    private var hoveredX: CGFloat?
     private var hasDrawnIdleFrame = false
 
     override init(frame frameRect: NSRect) {
@@ -458,7 +618,7 @@ private final class WaveSparklineView: NSView {
     }
 
     private var isScrubbing: Bool {
-        hoveredIndex != nil
+        hoveredX != nil
     }
 
     private var plotHorizontalSpan: (left: CGFloat, right: CGFloat) {
@@ -467,20 +627,37 @@ private final class WaveSparklineView: NSView {
         return (left, right)
     }
 
-    private static func hasActivity(in samples: [SpeedHistoryPoint]) -> Bool {
-        for p in samples {
-            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) ||
-               SpeedFormatter.isActiveRate(p.uploadBytesPerSec) {
-                return true
-            }
+    private func rebuildCurveCache() {
+        var hasUp = false
+        var hasDown = false
+        for p in points {
+            if SpeedFormatter.isActiveRate(p.uploadBytesPerSec) { hasUp = true }
+            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) { hasDown = true }
         }
-        return false
+        cachedHasUploadActivity = hasUp
+        cachedHasDownloadActivity = hasDown
+
+        if hasUp {
+            cachedUploadHeightsPt = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
+            cachedUploadUnitSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: cachedUploadHeightsPt)
+        } else {
+            cachedUploadHeightsPt = []
+            cachedUploadUnitSlopes = []
+        }
+
+        if hasDown {
+            cachedDownloadHeightsPt = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
+            cachedDownloadUnitSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: cachedDownloadHeightsPt)
+        } else {
+            cachedDownloadHeightsPt = []
+            cachedDownloadUnitSlopes = []
+        }
     }
 
     func update(points: [SpeedHistoryPoint]) {
         // Freeze the visible frame while hovering over an active waveform so peaks never drift away under the cursor;
         // keep the latest live snapshot buffered for instant catch-up as soon as the cursor exits, while still advancing relative time.
-        if isScrubbing && Self.hasActivity(in: self.points) {
+        if isScrubbing && (cachedHasUploadActivity || cachedHasDownloadActivity) {
             pendingLivePoints = points
             emitScrubState()
             return
@@ -491,9 +668,10 @@ private final class WaveSparklineView: NSView {
     }
 
     private func applyLivePoints(_ points: [SpeedHistoryPoint]) {
-        let wasActive = Self.hasActivity(in: self.points)
-        let isNowActive = Self.hasActivity(in: points)
+        let wasActive = cachedHasUploadActivity || cachedHasDownloadActivity
         self.points = points
+        rebuildCurveCache()
+        let isNowActive = cachedHasUploadActivity || cachedHasDownloadActivity
 
         // Skip redundant redraws when consecutive idle ticks would paint the exact same hairline.
         if isNowActive || wasActive || !hasDrawnIdleFrame {
@@ -508,8 +686,8 @@ private final class WaveSparklineView: NSView {
     func resetTransientState() {
         pendingLivePoints = nil
         hasDrawnIdleFrame = false
-        if hoveredIndex != nil {
-            hoveredIndex = nil
+        if hoveredX != nil {
+            hoveredX = nil
             needsDisplay = true
             onScrubChange?(nil)
         }
@@ -543,30 +721,26 @@ private final class WaveSparklineView: NSView {
 
     private func updateHover(from event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(local) else {
+        guard bounds.contains(local), points.count >= 2 else {
             clearHoverIfNeeded()
             return
         }
         let (plotLeft, plotRight) = plotHorizontalSpan
-        guard let idx = SparklineScrubSlot.nearestIndex(
-            forX: local.x,
-            plotLeft: plotLeft,
-            plotRight: plotRight,
-            pointCount: points.count
-        ) else {
-            clearHoverIfNeeded()
-            return
-        }
+        let clampedX = min(plotRight, max(plotLeft, local.x))
+        let isEndpoint = (clampedX == plotLeft || clampedX == plotRight)
+        let xChanged = hoveredX.map { prev in
+            (isEndpoint && prev != clampedX) || abs(prev - clampedX) > 0.2
+        } ?? true
+        guard xChanged else { return }
 
-        guard hoveredIndex != idx else { return }
-        hoveredIndex = idx
+        hoveredX = clampedX
         needsDisplay = true
         emitScrubState()
     }
 
     private func clearHoverIfNeeded() {
-        guard hoveredIndex != nil else { return }
-        hoveredIndex = nil
+        guard hoveredX != nil else { return }
+        hoveredX = nil
         onScrubChange?(nil)
 
         let livePoints = pendingLivePoints ?? self.points
@@ -575,11 +749,43 @@ private final class WaveSparklineView: NSView {
     }
 
     private func emitScrubState() {
-        guard let rawIdx = hoveredIndex, !points.isEmpty else {
+        guard let rawX = hoveredX, points.count >= 2 else {
             onScrubChange?(nil)
             return
         }
-        let idx = min(points.count - 1, max(0, rawIdx))
+        let (plotLeft, plotRight) = plotHorizontalSpan
+        let isIdleWindow = !(cachedHasUploadActivity || cachedHasDownloadActivity)
+        if isIdleWindow {
+            onScrubChange?(SparklineScrubState(
+                isRecorded: true,
+                uploadBytesPerSec: 0,
+                downloadBytesPerSec: 0,
+                elapsedSeconds: 0,
+                isIdleWindow: true
+            ))
+            return
+        }
+
+        guard let sample = SparklineScrubSample.resolve(
+            atX: rawX,
+            plotLeft: plotLeft,
+            plotRight: plotRight,
+            points: points,
+            uploadHeightsPt: cachedUploadHeightsPt,
+            uploadUnitSlopes: cachedUploadUnitSlopes,
+            downloadHeightsPt: cachedDownloadHeightsPt,
+            downloadUnitSlopes: cachedDownloadUnitSlopes
+        ) else {
+            onScrubChange?(SparklineScrubState(
+                isRecorded: false,
+                uploadBytesPerSec: 0,
+                downloadBytesPerSec: 0,
+                elapsedSeconds: -1,
+                isIdleWindow: false
+            ))
+            return
+        }
+
         var latestTimestamp: TimeInterval = 0
         for p in points where p.timestamp > latestTimestamp {
             latestTimestamp = p.timestamp
@@ -590,21 +796,25 @@ private final class WaveSparklineView: NSView {
                 referenceTimestamp = p.timestamp
             }
         }
-        let isIdleWindow = !Self.hasActivity(in: points)
-        let pt = points[idx]
-        let elapsed: TimeInterval
-        if !pt.isRecorded {
-            elapsed = -1
-        } else if referenceTimestamp <= pt.timestamp {
-            elapsed = 0
+
+        let span = max(1.0, plotRight - plotLeft)
+        let position = Double((sample.x - plotLeft) / span) * Double(points.count - 1)
+        let i = min(points.count - 2, max(0, Int(floor(position))))
+        let t = min(1.0, max(0.0, position - Double(i)))
+        let sampleTimestamp: TimeInterval
+        if points[i].isRecorded && points[i + 1].isRecorded {
+            sampleTimestamp = points[i].timestamp + (points[i + 1].timestamp - points[i].timestamp) * t
         } else {
-            elapsed = max(0, referenceTimestamp - pt.timestamp)
+            sampleTimestamp = points[sample.nearestIndex].timestamp
         }
+        let elapsed = referenceTimestamp <= sampleTimestamp ? 0 : max(0, referenceTimestamp - sampleTimestamp)
+
         onScrubChange?(SparklineScrubState(
-            index: idx,
-            point: pt,
+            isRecorded: true,
+            uploadBytesPerSec: sample.uploadBytesPerSec,
+            downloadBytesPerSec: sample.downloadBytesPerSec,
             elapsedSeconds: elapsed,
-            isIdleWindow: isIdleWindow
+            isIdleWindow: false
         ))
     }
 
@@ -623,12 +833,8 @@ private final class WaveSparklineView: NSView {
         let upAxisY = alignedHairlineCoordinate(rawCenterY + halfGap, lineWidth: Self.axisLineWidth, bias: 1, in: ctx)
         let downAxisY = alignedHairlineCoordinate(rawCenterY - halfGap, lineWidth: Self.axisLineWidth, bias: -1, in: ctx)
 
-        var hasDownloadActivity = false
-        var hasUploadActivity = false
-        for p in points {
-            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) { hasDownloadActivity = true }
-            if SpeedFormatter.isActiveRate(p.uploadBytesPerSec) { hasUploadActivity = true }
-        }
+        let hasUploadActivity = cachedHasUploadActivity
+        let hasDownloadActivity = cachedHasDownloadActivity
 
         if (!hasDownloadActivity && !hasUploadActivity) || points.count < 2 {
             // Identical twin 0.5 pt baselines and left-only 10% fade when completely idle
@@ -647,16 +853,9 @@ private final class WaveSparklineView: NSView {
         let stepX = (plotRight - plotLeft) / CGFloat(points.count - 1)
         let heightScale = channelHeight / CGFloat(WaveSparklineScale.referenceHalfHeight)
 
-        let uploadHeightsPt = hasUploadActivity
-            ? points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
-            : []
-        let downloadHeightsPt = hasDownloadActivity
-            ? points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
-            : []
-
         let uploadCoords = hasUploadActivity
             ? buildChannelCoords(
-                heightsPt: uploadHeightsPt,
+                heightsPt: cachedUploadHeightsPt,
                 plotLeft: plotLeft,
                 stepX: stepX,
                 axisY: upAxisY,
@@ -666,7 +865,7 @@ private final class WaveSparklineView: NSView {
             : []
         let downloadCoords = hasDownloadActivity
             ? buildChannelCoords(
-                heightsPt: downloadHeightsPt,
+                heightsPt: cachedDownloadHeightsPt,
                 plotLeft: plotLeft,
                 stepX: stepX,
                 axisY: downAxisY,
@@ -675,21 +874,35 @@ private final class WaveSparklineView: NSView {
             )
             : []
 
-        let uploadSlopes = hasUploadActivity ? computeMonotoneSlopes(coords: uploadCoords) : []
-        let downloadSlopes = hasDownloadActivity ? computeMonotoneSlopes(coords: downloadCoords) : []
         let uploadPaths = hasUploadActivity
-            ? buildChannelPaths(coords: uploadCoords, slopes: uploadSlopes, heightsPt: uploadHeightsPt)
+            ? buildChannelPaths(
+                coords: uploadCoords,
+                unitSlopes: cachedUploadUnitSlopes,
+                heightsPt: cachedUploadHeightsPt,
+                direction: 1.0,
+                heightScale: heightScale
+            )
             : nil
         let downloadPaths = hasDownloadActivity
-            ? buildChannelPaths(coords: downloadCoords, slopes: downloadSlopes, heightsPt: downloadHeightsPt)
+            ? buildChannelPaths(
+                coords: downloadCoords,
+                unitSlopes: cachedDownloadUnitSlopes,
+                heightsPt: cachedDownloadHeightsPt,
+                direction: -1.0,
+                heightScale: heightScale
+            )
             : nil
 
-        let activeScrub: SparklineScrubSlot? = hoveredIndex.flatMap { idx in
-            SparklineScrubSlot.resolve(
-                index: idx,
-                points: points,
+        let activeScrub: SparklineScrubSample? = hoveredX.flatMap { rawX in
+            SparklineScrubSample.resolve(
+                atX: rawX,
                 plotLeft: plotLeft,
-                plotRight: plotRight
+                plotRight: plotRight,
+                points: points,
+                uploadHeightsPt: cachedUploadHeightsPt,
+                uploadUnitSlopes: cachedUploadUnitSlopes,
+                downloadHeightsPt: cachedDownloadHeightsPt,
+                downloadUnitSlopes: cachedDownloadUnitSlopes
             )
         }
         let splitX: CGFloat? = activeScrub.flatMap { $0.dimsRightSide ? $0.x : nil }
@@ -942,57 +1155,19 @@ private final class WaveSparklineView: NSView {
         ctx.restoreGState()
     }
 
-    /// Computes Fritsch-Carlson monotone cubic Hermite slopes (zero overshoot or ringing).
-    private func computeMonotoneSlopes(coords: [CGPoint]) -> [CGFloat] {
-        let n = coords.count
-        guard n >= 2 else { return Array(repeating: 0, count: n) }
-
-        var deltas = [CGFloat](repeating: 0, count: n - 1)
-        var slopes = [CGFloat](repeating: 0, count: n)
-
-        for i in 0..<(n - 1) {
-            let dx = coords[i + 1].x - coords[i].x
-            deltas[i] = dx > 0 ? (coords[i + 1].y - coords[i].y) / dx : 0
-        }
-
-        slopes[0] = deltas[0]
-        slopes[n - 1] = deltas[n - 2]
-        for i in 1..<(n - 1) {
-            if deltas[i - 1] * deltas[i] <= 0 {
-                slopes[i] = 0
-            } else {
-                slopes[i] = (deltas[i - 1] + deltas[i]) * 0.5
-            }
-        }
-
-        for i in 0..<(n - 1) {
-            if abs(deltas[i]) < 1e-6 {
-                slopes[i] = 0
-                slopes[i + 1] = 0
-            } else {
-                let a = slopes[i] / deltas[i]
-                let b = slopes[i + 1] / deltas[i]
-                let sq = a * a + b * b
-                if sq > 9.0 {
-                    let t = 3.0 / sqrt(sq)
-                    slopes[i] = t * a * deltas[i]
-                    slopes[i + 1] = t * b * deltas[i]
-                }
-            }
-        }
-        return slopes
-    }
-
     /// Single-pass monotone cubic Hermite path builder producing both the continuous fill curve
-    /// and the stroke path (lifting the pen across consecutive zero-height stretches while preserving zero entry/exit ramps).
+    /// and the stroke path (lifting the pen across consecutive zero-height stretches while preserving zero entry/exit ramps),
+    /// directly sharing `unitSlopes` with `SparklineScrubSample.evaluateHeight` for bit-for-bit geometric parity.
     private func buildChannelPaths(
         coords: [CGPoint],
-        slopes: [CGFloat],
-        heightsPt: [Double]
+        unitSlopes: [Double],
+        heightsPt: [Double],
+        direction: CGFloat,
+        heightScale: CGFloat
     ) -> (fill: CGMutablePath, stroke: CGMutablePath) {
         let fillPath = CGMutablePath()
         let strokePath = CGMutablePath()
-        guard coords.count >= 2, slopes.count == coords.count, heightsPt.count == coords.count else {
+        guard coords.count >= 2, unitSlopes.count == coords.count, heightsPt.count == coords.count else {
             return (fillPath, strokePath)
         }
 
@@ -1002,8 +1177,10 @@ private final class WaveSparklineView: NSView {
             let p0 = coords[i]
             let p1 = coords[i + 1]
             let dx = (p1.x - p0.x) / 3.0
-            let cp1 = CGPoint(x: p0.x + dx, y: p0.y + slopes[i] * dx)
-            let cp2 = CGPoint(x: p1.x - dx, y: p1.y - slopes[i + 1] * dx)
+            let dy0 = direction * CGFloat(unitSlopes[i] / 3.0) * heightScale
+            let dy1 = direction * CGFloat(unitSlopes[i + 1] / 3.0) * heightScale
+            let cp1 = CGPoint(x: p0.x + dx, y: p0.y + dy0)
+            let cp2 = CGPoint(x: p1.x - dx, y: p1.y - dy1)
 
             fillPath.addCurve(to: p1, control1: cp1, control2: cp2)
 

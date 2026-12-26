@@ -408,7 +408,9 @@ final class UpdateWindowController: NSWindowController {
             cornerRadius: UpdateWindowLayout.cardCornerRadius
         )
 
-        panel.allowsKeyFocus = stealFocus
+        // `.nonactivatingPanel` + `orderFrontRegardless()` never steals focus on background auto-prompt,
+        // while keeping `allowsKeyFocus = true` lets Esc/Return work once the user actively clicks the card.
+        panel.allowsKeyFocus = true
         panel.isMovableByWindowBackground = true
         panel.onDismissClick = nil
         panel.setContentSize(windowSize)
