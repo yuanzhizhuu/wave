@@ -34,12 +34,12 @@ final class UpdateChecker {
     private static let nextCheckKey = "wave.update.nextCheckTimestamp"
     private static let legacyLastSilentCheckKey = "wave.update.lastSilentCheckTimestamp"
     private static let skippedVersionKey = "wave.update.skippedVersion"
-    private static let lastAutoPromptedVersionKey = "wave.update.lastAutoPromptedVersion"
     static let automaticCheckInterval: TimeInterval = 24 * 60 * 60
     static let failureRetryInterval: TimeInterval = 60 * 60
     /// Short freshness window so repeated clicks reuse a brand-new result instantly while stale caches re-check for newer releases.
     static let cachedReleaseFreshnessInterval: TimeInterval = 5 * 60
     private static let notesEnrichmentTimeout: TimeInterval = 2.0
+    private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#)
 
     /// Invoked on the main thread whenever the next automatic check timer should be rescheduled.
     var onScheduleNextCheck: ((TimeInterval) -> Void)?
@@ -78,21 +78,9 @@ final class UpdateChecker {
         }
     }
 
-    /// Marks a version as skipped so automatic checks won't auto-prompt for it again.
+    /// Marks a version as skipped so the menu update indicator stays quiet until a newer version arrives.
     func skipVersion(_ version: String) {
         skippedVersion = version
-    }
-
-    /// Returns true if an automatic check should present the update window for this release.
-    func shouldAutoPrompt(for release: ReleaseInfo) -> Bool {
-        if skippedVersion == release.version {
-            return false
-        }
-        return defaults.string(forKey: Self.lastAutoPromptedVersionKey) != release.version
-    }
-
-    func markAutoPrompted(version: String) {
-        defaults.set(version, forKey: Self.lastAutoPromptedVersionKey)
     }
 
     /// Returns the cached available release only when it is unskipped and still within `cachedReleaseFreshnessInterval`.
@@ -468,7 +456,6 @@ final class UpdateChecker {
     }
 
     static func summarizeNotes(_ raw: String) -> String {
-        let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#)
         let lines = raw
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -482,7 +469,7 @@ final class UpdateChecker {
                 var cleaned = line
                     .replacingOccurrences(of: "**", with: "")
                     .replacingOccurrences(of: "`", with: "")
-                if let linkRegex {
+                if let linkRegex = markdownLinkRegex {
                     let fullRange = NSRange(cleaned.startIndex..., in: cleaned)
                     cleaned = linkRegex.stringByReplacingMatches(
                         in: cleaned,

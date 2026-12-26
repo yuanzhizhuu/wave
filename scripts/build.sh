@@ -27,16 +27,19 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/SleepLifecycleState.swift" \
-    "$ROOT_DIR/Sources/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/MenuHeaderView.swift" \
-    "$ROOT_DIR/Sources/UpdateChecker.swift" \
-    "$ROOT_DIR/Sources/UpdateWindowController.swift" \
-    "$ROOT_DIR/Sources/AppDelegate.swift" \
-    "$ROOT_DIR/Sources/main.swift" \
+    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
+    "$ROOT_DIR/Sources/Core/SleepLifecycleState.swift" \
+    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
+    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
+    "$ROOT_DIR/Sources/Core/UpdateChecker.swift" \
+    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
+    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
+    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
+    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
+    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
+    "$ROOT_DIR/Sources/App/AppDelegate.swift" \
+    "$ROOT_DIR/Sources/App/AppDelegate+Menu.swift" \
+    "$ROOT_DIR/Sources/App/main.swift" \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 echo "==> Assembling $APP_NAME.app..."

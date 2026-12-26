@@ -37,6 +37,10 @@ enum SpeedSampleResult: Equatable {
 }
 
 final class NetworkMonitor {
+    /// Physical sanity ceiling (100 Gbps = 12.5 GB/s): discards impossible one-shot kernel counter jumps
+    /// (e.g. driver reconnect / wrap glitch) without clamping any legitimate multi-gigabit link.
+    static let maxPlausibleBytesPerSec: Double = 12_500_000_000.0
+
     struct CounterPair: Equatable {
         let inBytes: UInt64
         let outBytes: UInt64
@@ -95,7 +99,8 @@ final class NetworkMonitor {
         if let store = SCDynamicStoreCreate(nil, "com.wave.monitor" as CFString, callback, &context) {
             let globalKeys = [
                 "State:/Network/Global/IPv4",
-                "State:/Network/Global/IPv6"
+                "State:/Network/Global/IPv6",
+                "Setup:/Network/Global/IPv4"
             ] as CFArray
             let patterns = [
                 "State:/Network/Interface/.*/IPv4",
@@ -326,16 +331,71 @@ final class NetworkMonitor {
         }
     }
 
+    /// Resolves the highest-priority physical primary interface BSD name:
+    /// uses macOS's global `PrimaryInterface` when it is physical; otherwise (e.g. when a VPN `utun*` owns the default route)
+    /// walks macOS's `ServiceOrder` to pick the first routed physical interface.
+    static func resolvePhysicalPrimaryBSDName(
+        globalPrimary: String?,
+        serviceOrder: [String],
+        serviceLookup: (String) -> (interfaceName: String?, hasRouter: Bool)
+    ) -> String? {
+        if let globalPrimary, !globalPrimary.isEmpty, !isIgnoredVirtualBSDName(globalPrimary) {
+            return globalPrimary
+        }
+        for serviceID in serviceOrder {
+            let info = serviceLookup(serviceID)
+            guard info.hasRouter,
+                  let name = info.interfaceName,
+                  !name.isEmpty,
+                  !isIgnoredVirtualBSDName(name) else {
+                continue
+            }
+            return name
+        }
+        return nil
+    }
+
     private func queryPrimaryInterfaceBSDName(using store: SCDynamicStore?) -> String? {
         guard let store else { return nil }
+        var globalPrimary: String?
         for key in ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] {
             if let dict = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
                let primary = dict["PrimaryInterface"] as? String,
                !primary.isEmpty {
-                return primary
+                globalPrimary = primary
+                break
             }
         }
-        return nil
+
+        if let globalPrimary, !Self.isIgnoredVirtualBSDName(globalPrimary) {
+            return globalPrimary
+        }
+
+        var serviceOrder: [String] = []
+        for setupKey in ["Setup:/Network/Global/IPv4", "Setup:/Network/Global/IPv6"] {
+            if let setup = SCDynamicStoreCopyValue(store, setupKey as CFString) as? [String: Any],
+               let order = setup["ServiceOrder"] as? [String],
+               !order.isEmpty {
+                serviceOrder = order
+                break
+            }
+        }
+
+        return Self.resolvePhysicalPrimaryBSDName(
+            globalPrimary: globalPrimary,
+            serviceOrder: serviceOrder
+        ) { serviceID in
+            for family in ["IPv4", "IPv6"] {
+                let key = "State:/Network/Service/\(serviceID)/\(family)" as CFString
+                if let service = SCDynamicStoreCopyValue(store, key) as? [String: Any],
+                   service["Router"] != nil,
+                   let name = service["InterfaceName"] as? String,
+                   !name.isEmpty {
+                    return (name, true)
+                }
+            }
+            return (nil, false)
+        }
     }
 
     private func inspectInterfaceAddresses(bsdName: String, using store: SCDynamicStore?) -> (isConnected: Bool, ipv4: String?) {
@@ -456,6 +516,12 @@ final class NetworkMonitor {
         )
     }
 
+    private static func sanitizedCounterDelta(current: UInt64, previous: UInt64, dt: Double) -> UInt64 {
+        guard current >= previous else { return 0 }
+        let delta = current - previous
+        return (Double(delta) / dt) <= maxPlausibleBytesPerSec ? delta : 0
+    }
+
     /// Pure state transition for a single counter snapshot at a given monotonic instant.
     func evaluateSample(
         currentCounters: [String: CounterPair]?,
@@ -493,12 +559,8 @@ final class NetworkMonitor {
 
         if let selected = selectedFilter {
             if let curr = currentCounters[selected], let prev = previousCounters[selected] {
-                if curr.inBytes >= prev.inBytes {
-                    totalDeltaIn &+= (curr.inBytes - prev.inBytes)
-                }
-                if curr.outBytes >= prev.outBytes {
-                    totalDeltaOut &+= (curr.outBytes - prev.outBytes)
-                }
+                totalDeltaIn &+= Self.sanitizedCounterDelta(current: curr.inBytes, previous: prev.inBytes, dt: dt)
+                totalDeltaOut &+= Self.sanitizedCounterDelta(current: curr.outBytes, previous: prev.outBytes, dt: dt)
             }
         } else {
             var dominantBSD: String?
@@ -509,8 +571,8 @@ final class NetworkMonitor {
                       let prev = previousCounters[name] else {
                     continue
                 }
-                let dIn = curr.inBytes >= prev.inBytes ? (curr.inBytes - prev.inBytes) : 0
-                let dOut = curr.outBytes >= prev.outBytes ? (curr.outBytes - prev.outBytes) : 0
+                let dIn = Self.sanitizedCounterDelta(current: curr.inBytes, previous: prev.inBytes, dt: dt)
+                let dOut = Self.sanitizedCounterDelta(current: curr.outBytes, previous: prev.outBytes, dt: dt)
                 totalDeltaIn &+= dIn
                 totalDeltaOut &+= dOut
                 let combined = dIn &+ dOut

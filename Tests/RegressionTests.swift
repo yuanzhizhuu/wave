@@ -183,13 +183,7 @@ private func testWaveSparklineScale() {
         prevHeight = h
         speedKB *= 1.35
     }
-    // Round-trip analytic inverse of log scale and sub-noise-floor clamping
-    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: 0), 0)
-    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: 0.1), 0, "sub-1 KB/s height must clamp to 0")
-    expectEqual(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.minActiveHeightPt - 0.01), 0)
-    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.minActiveHeightPt), 1024.0, tolerance: 1e-3)
-    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: WaveSparklineScale.heightPt(forBytesPerSec: 1.0 * mb)), 1.0 * mb, tolerance: 1.0)
-    expectNear(WaveSparklineScale.bytesPerSec(forHeightPt: 36.0), 100.0 * mb, tolerance: 1.0)
+    expectNear(WaveSparklineScale.minActiveHeightPt, 0.371573, tolerance: 1e-6, "minActiveHeightPt must match 1 KB/s floor")
 }
 
 private func testSparklineScrubSample() {
@@ -210,40 +204,58 @@ private func testSparklineScrubSample() {
     points[59] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 1_023.9, timestamp: 59)
 
     let slot30X = plotLeft + 30.0 * 4.0 // 125.0 pt
+    let slot31X = plotLeft + 31.0 * 4.0 // 129.0 pt
 
-    // 1. Continuous silky cursor x is preserved (no 4 pt stepping), while sub-1 KB/s spline tail near slot 30
-    //    stays strictly 0 KB/s with a quiet gray dot on the baseline (the exact screenshot bug).
-    let tailX = slot30X - 1.2 // t = 0.7 on segment [29, 30], spline height ~0.16 pt (< 0.3716 pt)
+    // 1. Sub-pixel / small cursor movements within the same 4 pt slot snap to the exact slot center
+    //    and report stable, genuine measured values with zero interpolation jitter.
+    let tailX = slot30X - 1.2 // within [-2 pt, +2 pt) of slot 30
     let tailSample = SparklineScrubSample.resolve(atX: tailX, plotLeft: plotLeft, plotRight: plotRight, points: points)
-    expectEqual(tailSample?.x, tailX, "continuous x must be preserved for silky scrubbing")
+    expectEqual(tailSample?.index, 30, "cursor within half-pitch of slot 30 must snap to slot 30")
+    expectEqual(tailSample?.x, slot30X, "snapped x must align to exact slot center")
     expectEqual(tailSample?.isUploadActive, false)
-    expectEqual(tailSample?.isDownloadActive, false, "sub-1 KB/s tail must keep idle gray dot")
+    expectEqual(tailSample?.isDownloadActive, false, "zero slot must keep idle gray dot")
     expectEqual(tailSample?.downloadBytesPerSec, 0)
     expectEqual(tailSample?.downloadHeightPt, 0)
     expectEqual(tailSample?.dimsRightSide, true)
 
-    // 2. Across the entire steep cliff [30, 31], dot active state and formatted readout stay 100% locked at every sub-pixel x.
+    // 2. Across the entire steep cliff [30, 31], every sub-pixel probe resolves strictly to slot 30 or slot 31
+    //    (zero synthetic intermediate speeds, 100% locked dot & readout).
     for step in 0...20 {
         let probeX = slot30X + CGFloat(step) * 0.2
         let s = SparklineScrubSample.resolve(atX: probeX, plotLeft: plotLeft, plotRight: plotRight, points: points)!
-        expectEqual(s.x, probeX)
+        let expectedIdx = (step < 10) ? 30 : 31
+        let expectedX = (expectedIdx == 30) ? slot30X : slot31X
+        expectEqual(s.index, expectedIdx, "probe at x=\(probeX) must snap to nearest slot")
+        expectEqual(s.x, expectedX, "snapped hairline x must match slot center")
+        expectEqual(s.uploadBytesPerSec, points[expectedIdx].uploadBytesPerSec, "must show exact raw upload sample")
+        expectEqual(s.downloadBytesPerSec, points[expectedIdx].downloadBytesPerSec, "must show exact raw download sample")
         expectEqual(s.isUploadActive, SpeedFormatter.isActiveRate(s.uploadBytesPerSec), "upload dot and readout must never disagree")
         expectEqual(s.isDownloadActive, SpeedFormatter.isActiveRate(s.downloadBytesPerSec), "download dot and readout must never disagree")
         if !s.isDownloadActive {
             expectEqual(s.downloadHeightPt, 0, "idle dot must sit cleanly on baseline")
             expectEqual(SpeedFormatter.formatRate(s.downloadBytesPerSec), "0 KB/s")
         } else {
-            expect(s.downloadHeightPt >= WaveSparklineScale.minActiveHeightPt - 1e-9, "active dot must be above 1 KB/s floor")
-            expect(SpeedFormatter.formatRate(s.downloadBytesPerSec) != "0 KB/s", "active dot must never display 0 KB/s")
+            expectNear(
+                s.downloadHeightPt,
+                WaveSparklineScale.heightPt(forBytesPerSec: points[expectedIdx].downloadBytesPerSec),
+                tolerance: 1e-9,
+                "active dot must sit on exact slot height"
+            )
+            expectEqual(SpeedFormatter.formatRate(s.downloadBytesPerSec) != "0 KB/s", true, "active dot must never display 0 KB/s")
         }
     }
 
-    // 3. Exact >100 MB/s plateau preservation at slot centers and mid-segment
+    // 3. Exact >100 MB/s plateau preservation with zero mid-segment interpolation
     let slot40X = plotLeft + 40.0 * 4.0
     let p40 = SparklineScrubSample.resolve(atX: slot40X, plotLeft: plotLeft, plotRight: plotRight, points: points)
-    expectNear(p40?.downloadBytesPerSec ?? 0, 200_000_000, tolerance: 1.0, "exact >100 MB/s slot value must be preserved")
-    let p40Mid = SparklineScrubSample.resolve(atX: slot40X + 2.0, plotLeft: plotLeft, plotRight: plotRight, points: points)
-    expectNear(p40Mid?.downloadBytesPerSec ?? 0, 230_000_000, tolerance: 1.0, "mid-plateau >100 MB/s speed should blend cleanly")
+    expectEqual(p40?.index, 40)
+    expectEqual(p40?.downloadBytesPerSec, 200_000_000, "exact >100 MB/s slot value must be preserved")
+    let p40Near = SparklineScrubSample.resolve(atX: slot40X + 1.5, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectEqual(p40Near?.index, 40, "small nudge right of slot 40 must stay locked on slot 40")
+    expectEqual(p40Near?.downloadBytesPerSec, 200_000_000, "small nudge must not fabricate interpolated speed")
+    let p41Near = SparklineScrubSample.resolve(atX: slot40X + 2.5, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectEqual(p41Near?.index, 41, "crossing midpoint must snap cleanly to slot 41")
+    expectEqual(p41Near?.downloadBytesPerSec, 260_000_000, "slot 41 must preserve exact raw speed")
 
     // 4. Unrecorded left-padding returns nil
     expectEqual(
@@ -254,27 +266,23 @@ private func testSparklineScrubSample() {
 
     // 5. Rightmost boundary (slot 59): exact 1 KB/s active vs 1023.9 B/s idle, and omits right-side dim mask
     let latest = SparklineScrubSample.resolve(atX: plotRight, plotLeft: plotLeft, plotRight: plotRight, points: points)
+    expectEqual(latest?.index, 59)
     expectEqual(latest?.x, plotRight)
     expectEqual(latest?.isUploadActive, true)
     expectEqual(latest?.isDownloadActive, false)
-    expectNear(latest?.uploadBytesPerSec ?? 0, 1_024, tolerance: 1e-3)
+    expectEqual(latest?.uploadBytesPerSec, 1_024)
     expectEqual(latest?.downloadBytesPerSec, 0)
     expectEqual(latest?.dimsRightSide, false, "rightmost edge should not dim right side")
 
-    // 6. Partially filled history must never fabricate interpolated speeds to the left of the first recorded sample
+    // 6. Partially filled history: unrecorded slots return nil, while recorded slots snap to exact measured values
     var singlePointHistory = (0..<60).map { _ in
         SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 0)
     }
     singlePointHistory[59] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 10 * 1024 * 1024, timestamp: 100)
     expectEqual(
-        SparklineScrubSample.resolve(atX: plotRight - 1.5, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory),
+        SparklineScrubSample.resolve(atX: plotRight - 2.5, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory),
         nil,
-        "left of the only recorded sample must be treated as no data"
-    )
-    expectEqual(
-        SparklineScrubSample.resolve(atX: plotRight - 0.1, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory),
-        nil,
-        "immediately left of the only recorded sample must still be no data"
+        "slot 58 (unrecorded) must be treated as no data"
     )
     let singleExact = SparklineScrubSample.resolve(atX: plotRight, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory)
     expectEqual(singleExact?.isDownloadActive, false, "single recorded sample cannot form a curve segment and stays on clean baselines")
@@ -286,17 +294,19 @@ private func testSparklineScrubSample() {
     partialHistory[30] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 10 * 1024 * 1024, timestamp: 30)
     partialHistory[31] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 5 * 1024 * 1024, timestamp: 31)
     expectEqual(
-        SparklineScrubSample.resolve(atX: slot30X - 1.0, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory),
+        SparklineScrubSample.resolve(atX: slot30X - 2.5, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory),
         nil,
-        "2 pt band left of first recorded point must not interpolate against unrecorded zero"
+        "unrecorded slot 29 must return nil"
     )
-    let partialStart = SparklineScrubSample.resolve(atX: slot30X, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
-    expectNear(partialStart?.downloadBytesPerSec ?? 0, 10 * 1024 * 1024, tolerance: 1.0)
-    let partialMid = SparklineScrubSample.resolve(atX: slot30X + 2.0, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
-    expect(partialMid != nil && (partialMid!.downloadBytesPerSec < 10 * 1024 * 1024) && (partialMid!.downloadBytesPerSec > 5 * 1024 * 1024),
-           "recorded segment right of first sample must preserve continuous interpolation")
+    let partialStart = SparklineScrubSample.resolve(atX: slot30X - 1.0, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
+    expectEqual(partialStart?.index, 30, "within half-pitch of first recorded slot should snap cleanly to slot 30")
+    expectEqual(partialStart?.x, slot30X)
+    expectEqual(partialStart?.downloadBytesPerSec, 10 * 1024 * 1024)
+    let partialNext = SparklineScrubSample.resolve(atX: slot30X + 2.5, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
+    expectEqual(partialNext?.index, 31)
+    expectEqual(partialNext?.downloadBytesPerSec, 5 * 1024 * 1024)
 
-    // 7. Stroke active ranges match scrub active dots 1:1 across isolated 0 valleys (no solid colored line over gray-dot zones)
+    // 7. Stroke active ranges trim sub-1 KB/s valleys cleanly while slot-snapped hover matches exact slot activity
     var singleZeroValley = (0..<60).map { i in
         SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: Double(i + 1))
     }
@@ -319,20 +329,15 @@ private func testSparklineScrubSample() {
     expect(rightRange != nil && rightRange!.end == 1.0 && rightRange!.start > 0.3 && rightRange!.start < 0.7,
            "ascending low-speed ramp out of 0 must trim sub-1 KB/s tail cleanly")
 
-    // Probe every 0.25 pt across [slot29, slot31] away from the exact crossing boundary: stroke ink == colored dot
-    let slot29X = plotLeft + 29.0 * 4.0
-    for step in 0...32 {
-        let probeX = slot29X + CGFloat(step) * 0.25
-        let pos = Double((probeX - plotLeft) / (plotRight - plotLeft)) * 59.0
-        let seg = min(30, Int(floor(pos)))
-        let t = pos - Double(seg)
-        let segRange = (seg == 29) ? leftRange! : rightRange!
-        // Skip points within 1e-3 of the exact boundary where floating-point rounding flips
-        if abs(t - segRange.start) < 1e-3 || abs(t - segRange.end) < 1e-3 { continue }
-        let hasColoredInk = (t >= segRange.start && t <= segRange.end)
-        let scrub = SparklineScrubSample.resolve(atX: probeX, plotLeft: plotLeft, plotRight: plotRight, points: singleZeroValley)!
-        expectEqual(scrub.isDownloadActive, hasColoredInk, "colored stroke and colored hover dot must agree 1:1 at x=\(probeX)")
-    }
+    let valley29 = SparklineScrubSample.resolve(atX: plotLeft + 29.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: singleZeroValley)!
+    let valley30 = SparklineScrubSample.resolve(atX: plotLeft + 30.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: singleZeroValley)!
+    let valley31 = SparklineScrubSample.resolve(atX: plotLeft + 31.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: singleZeroValley)!
+    expectEqual(valley29.isDownloadActive, true)
+    expectEqual(valley29.downloadBytesPerSec, 2_048)
+    expectEqual(valley30.isDownloadActive, false, "0-speed valley slot must stay idle gray dot")
+    expectEqual(valley30.downloadBytesPerSec, 0)
+    expectEqual(valley31.isDownloadActive, true)
+    expectEqual(valley31.downloadBytesPerSec, 2_048)
 
     // 8. Monotone slopes ignore unrecorded left-padding slots so first recorded segment keeps true boundary tangent
     let partialHeights = partialHistory.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
@@ -707,6 +712,91 @@ private func testNetworkMonitorSampling() {
         false,
         "virtual interfaces and global keys must not trigger hardware rescan"
     )
+
+    // 14. VPN PrimaryInterface falls back to macOS ServiceOrder for routed physical interface priority
+    let services: [String: (interfaceName: String?, hasRouter: Bool)] = [
+        "svc-vpn": ("utun4", true),
+        "svc-unrouted": ("en7", false),
+        "svc-eth": ("en5", true),
+        "svc-wifi": ("en0", true)
+    ]
+    expectEqual(
+        NetworkMonitor.resolvePhysicalPrimaryBSDName(
+            globalPrimary: "en0",
+            serviceOrder: ["svc-eth", "svc-wifi"],
+            serviceLookup: { services[$0] ?? (nil, false) }
+        ),
+        "en0",
+        "physical global PrimaryInterface must be used directly"
+    )
+    expectEqual(
+        NetworkMonitor.resolvePhysicalPrimaryBSDName(
+            globalPrimary: "utun4",
+            serviceOrder: ["svc-vpn", "svc-unrouted", "svc-eth", "svc-wifi"],
+            serviceLookup: { services[$0] ?? (nil, false) }
+        ),
+        "en5",
+        "virtual VPN PrimaryInterface must follow ServiceOrder to first routed physical interface (en5 over en0)"
+    )
+    expectEqual(
+        NetworkMonitor.resolvePhysicalPrimaryBSDName(
+            globalPrimary: "utun4",
+            serviceOrder: ["svc-vpn", "svc-unrouted"],
+            serviceLookup: { services[$0] ?? (nil, false) }
+        ),
+        nil,
+        "no routed physical service in ServiceOrder should return nil"
+    )
+
+    // 15. One-shot impossible kernel counter jump (> 100 Gbps) is discarded per-interface without corrupting real traffic
+    monitor.configureInterfacesForTesting(
+        [wifi, ethernet],
+        connected: ["en0", "en5"],
+        ipv4: ["en0": "192.168.1.10", "en5": "192.168.1.20"],
+        primaryBSDName: "en0"
+    )
+    let tSpike0 = tFilter.advanced(by: .seconds(10))
+    _ = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 1_000, outBytes: 1_000),
+            "en5": .init(inBytes: 2_000, outBytes: 2_000)
+        ],
+        at: tSpike0,
+        expectedInterval: 1.0
+    )
+    let glitchJump: UInt64 = 50_000_000_000 // 50 GB/s (> 12.5 GB/s ceiling)
+    let spikeResult = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 5_001_000, outBytes: 1_001_000), // real 5 MB/s down, 1 MB/s up
+            "en5": .init(inBytes: 2_000 + glitchJump, outBytes: 2_000) // glitched counter jump on en5
+        ],
+        at: tSpike0.advanced(by: .seconds(1)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = spikeResult {
+        expectNear(s.downloadBytesPerSec, 5_000_000, tolerance: 1.0, "glitched en5 jump must be dropped while preserving real en0 traffic")
+        expectNear(s.uploadBytesPerSec, 1_000_000, tolerance: 1.0)
+        expectEqual(s.networkInfo.bsdName, "en0", "glitched counter jump must not hijack active interface")
+    } else {
+        expect(false, "expected valid sample with glitched delta discarded, got \(spikeResult)")
+    }
+
+    // Legitimate high-speed burst (e.g. 5 GB/s Thunderbolt / 40GbE <= 12.5 GB/s) must still pass through untouched
+    let legitBurst: UInt64 = 5_000_000_000
+    let burstResult = monitor.evaluateSample(
+        currentCounters: [
+            "en0": .init(inBytes: 5_001_000, outBytes: 1_001_000),
+            "en5": .init(inBytes: 2_000 + glitchJump + legitBurst, outBytes: 2_000)
+        ],
+        at: tSpike0.advanced(by: .seconds(2)),
+        expectedInterval: 1.0
+    )
+    if case .sample(let s) = burstResult {
+        expectNear(s.downloadBytesPerSec, 5_000_000_000, tolerance: 1.0, "legitimate 5 GB/s burst must not be clamped")
+        expectEqual(s.networkInfo.bsdName, "en5")
+    } else {
+        expect(false, "expected valid sample on legitimate 5 GB/s burst, got \(burstResult)")
+    }
 }
 
 private func testUpdateCheckerVersionsAndParsing() {
@@ -1044,6 +1134,361 @@ private func testSleepLifecycleStateMachine() {
     expectEqual(menuRecovery.isPaused, false)
 }
 
+private func testMenuHeaderViewInteractiveScrubbing() {
+    let onlineInfo = ActiveNetworkInfo(
+        isOffline: false,
+        isWiFi: true,
+        interfaceDisplayName: "Wi-Fi",
+        bsdName: "en0",
+        localIPv4: "192.168.1.10"
+    )
+    let plotLeft: CGFloat = 5.0
+    let stepX: CGFloat = 4.0
+
+    func makeSnapshot(
+        history: [SpeedHistoryPoint],
+        currentUp: Double,
+        currentDown: Double,
+        refreshInterval: TimeInterval = 2.0
+    ) -> MenuHeaderSnapshot {
+        MenuHeaderSnapshot(
+            history: history,
+            currentUploadBytesPerSec: currentUp,
+            currentDownloadBytesPerSec: currentDown,
+            refreshInterval: refreshInterval,
+            windowSeconds: Double(history.count) * refreshInterval,
+            networkInfo: onlineInfo,
+            unitMode: .bytes,
+            arrowStyle: .arrow
+        )
+    }
+
+    // Build a 2-second-interval history: slots 0..29 unrecorded, slots 30..59 recorded every 2.0s.
+    var history = (0..<60).map { i in
+        SpeedHistoryPoint(
+            uploadBytesPerSec: 0,
+            downloadBytesPerSec: 0,
+            timestamp: i < 30 ? 0 : 100.0 + Double(i - 30) * 2.0
+        )
+    }
+    history[50] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 140.0)
+    history[51] = SpeedHistoryPoint(uploadBytesPerSec: 256 * 1024, downloadBytesPerSec: 12 * 1024 * 1024, timestamp: 142.0)
+    history[52] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 2 * 1024 * 1024, timestamp: 144.0)
+    history[59] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 500 * 1024, timestamp: 158.0)
+
+    let header = MenuHeaderView(frame: NSRect(origin: .zero, size: MenuHeaderView.defaultSize))
+    header.update(snapshot: makeSnapshot(history: history, currentUp: 0, currentDown: 500 * 1024))
+
+    // 1. At rest: shows live speeds and no scrub badge
+    let restState = header.debugDisplayState
+    expectEqual(restState.uploadText, "0 KB/s")
+    expectEqual(restState.downloadText, "500 KB/s")
+    expectEqual(restState.isUploadActive, false)
+    expectEqual(restState.isDownloadActive, true)
+    expectEqual(restState.badgeText, nil)
+    expectEqual(restState.isScrubbing, false)
+
+    // 2. Micro-movements within the same 4 pt slot (slot 51) keep top readout & timestamp 100% locked
+    //    and trigger zero redundant redraws (the 2s refresh pixel-jitter regression guard).
+    let slot51X = plotLeft + 51.0 * stepX
+    let redrawsBeforeHover = header.debugSparklineRedrawCount
+    header.simulateSparklineHover(atPlotX: slot51X)
+    expectEqual(header.debugSparklineRedrawCount, redrawsBeforeHover + 1, "entering recorded slot must draw scrub overlay")
+    let locked51 = header.debugDisplayState
+    expectEqual(locked51.hoveredIndex, 51)
+    expectEqual(locked51.uploadText, "256 KB/s")
+    expectEqual(locked51.downloadText, "12.0 MB/s")
+    expectEqual(locked51.isUploadActive, true)
+    expectEqual(locked51.isDownloadActive, true)
+    expectNear(locked51.scrubElapsedSeconds ?? -1, 16.0, tolerance: 1e-6, "exact 2s-multiple elapsed time (158 - 142)")
+
+    let redrawsAtSlot51 = header.debugSparklineRedrawCount
+    for offset: CGFloat in [-1.8, -0.9, -0.3, 0.3, 1.0, 1.8] {
+        header.simulateSparklineHover(atPlotX: slot51X + offset)
+        expectEqual(header.debugSparklineRedrawCount, redrawsAtSlot51, "micro-movement offset \(offset) pt inside slot 51 must not redraw")
+        expectEqual(header.debugDisplayState, locked51, "micro-movement offset \(offset) pt must not alter speed or timestamp")
+    }
+
+    // 3. Hover freeze: incoming live 2s tick buffers without shifting frozen slot 51 speeds, while elapsed time advances by +2s
+    var nextHistory = Array(history.dropFirst())
+    nextHistory.append(SpeedHistoryPoint(uploadBytesPerSec: 1024 * 1024, downloadBytesPerSec: 30 * 1024 * 1024, timestamp: 160.0))
+    header.update(snapshot: makeSnapshot(history: nextHistory, currentUp: 1024 * 1024, currentDown: 30 * 1024 * 1024))
+    let frozenState = header.debugDisplayState
+    expectEqual(frozenState.isFrozen, true, "active window must freeze while hovering")
+    expectEqual(frozenState.uploadText, "256 KB/s", "frozen readout must keep original hovered slot upload")
+    expectEqual(frozenState.downloadText, "12.0 MB/s", "frozen readout must keep original hovered slot download")
+    expectNear(frozenState.scrubElapsedSeconds ?? -1, 18.0, tolerance: 1e-6, "elapsed time must advance cleanly by +2s while frozen")
+
+    // 4. Exiting hover immediately catches up to buffered live snapshot and clears scrub badge
+    header.simulateSparklineExit()
+    let afterExit = header.debugDisplayState
+    expectEqual(afterExit.isScrubbing, false)
+    expectEqual(afterExit.isFrozen, false)
+    expectEqual(afterExit.uploadText, "1.00 MB/s", "exit must catch up to live buffered upload")
+    expectEqual(afterExit.downloadText, "30.0 MB/s", "exit must catch up to live buffered download")
+    expectEqual(afterExit.badgeText, nil)
+
+    // 5. Unrecorded left-padding slots show muted dashes + no_data badge, and moving between unrecorded slots avoids redundant redraws
+    let redrawsBeforeUnrecorded = header.debugSparklineRedrawCount
+    header.simulateSparklineHover(atPlotX: plotLeft + 5.0 * stepX)
+    expectEqual(header.debugSparklineRedrawCount, redrawsBeforeUnrecorded, "entering unrecorded slot from rest draws no overlay")
+    let unrecorded5 = header.debugDisplayState
+    expectEqual(unrecorded5.hoveredIndex, 5)
+    expectEqual(unrecorded5.uploadText, "—")
+    expectEqual(unrecorded5.downloadText, "—")
+    expectEqual(unrecorded5.isMutedState, true)
+    expectEqual(unrecorded5.badgeText, L("header.no_data"))
+
+    header.simulateSparklineHover(atPlotX: plotLeft + 10.0 * stepX)
+    expectEqual(header.debugSparklineRedrawCount, redrawsBeforeUnrecorded, "moving between unrecorded slots must not trigger redundant redraw")
+    expectEqual(header.debugDisplayState.hoveredIndex, 10)
+    expectEqual(header.debugDisplayState.badgeText, L("header.no_data"))
+
+    // 6. resetTransientState (menu close) clears scrub & frozen state completely
+    header.simulateSparklineHover(atPlotX: plotLeft + 50.0 * stepX)
+    expectEqual(header.debugDisplayState.isScrubbing, true)
+    header.resetTransientState()
+    expectEqual(header.debugDisplayState.isScrubbing, false)
+    expectEqual(header.debugDisplayState.isFrozen, false)
+    expectEqual(header.debugDisplayState.badgeText, nil)
+
+    // 7. Completely idle window does not freeze on hover and displays window span badge
+    let idleHistory = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 200.0 + Double(i) * 2.0)
+    }
+    header.update(snapshot: makeSnapshot(history: idleHistory, currentUp: 0, currentDown: 0))
+    header.simulateSparklineHover(atPlotX: plotLeft + 30.0 * stepX)
+    let idleHover = header.debugDisplayState
+    expectEqual(idleHover.isScrubbing, true)
+    expectEqual(idleHover.isFrozen, false, "idle window must not freeze")
+    expectEqual(idleHover.uploadText, "0 KB/s")
+    expectEqual(idleHover.downloadText, "0 KB/s")
+    expectEqual(idleHover.badgeText, String(format: L("header.span_minutes"), 2))
+
+    // 8. Bits unit mode updates hovered slot readout immediately
+    let bitsSnapshot = MenuHeaderSnapshot(
+        history: history,
+        currentUploadBytesPerSec: 0,
+        currentDownloadBytesPerSec: 500 * 1024,
+        refreshInterval: 2.0,
+        windowSeconds: 120.0,
+        networkInfo: onlineInfo,
+        unitMode: .bits,
+        arrowStyle: .triangle
+    )
+    header.resetTransientState()
+    header.update(snapshot: bitsSnapshot)
+    header.simulateSparklineHover(atPlotX: slot51X)
+    let bitsHover = header.debugDisplayState
+    expectEqual(bitsHover.uploadText, SpeedFormatter.formatRate(256 * 1024, mode: .bits, displayStyle: .standard))
+    expectEqual(bitsHover.downloadText, SpeedFormatter.formatRate(12 * 1024 * 1024, mode: .bits, displayStyle: .standard))
+
+    // 9. Offline state shows muted em-dashes at rest and on idle hover
+    let offlineInfo = ActiveNetworkInfo(
+        isOffline: true,
+        isWiFi: false,
+        interfaceDisplayName: "USB 10/100/1000 LAN Gigabit Ethernet Adapter",
+        bsdName: "en5",
+        localIPv4: nil
+    )
+    header.resetTransientState()
+    header.update(snapshot: MenuHeaderSnapshot(
+        history: idleHistory,
+        currentUploadBytesPerSec: 0,
+        currentDownloadBytesPerSec: 0,
+        refreshInterval: 2.0,
+        windowSeconds: 120.0,
+        networkInfo: offlineInfo,
+        unitMode: .bytes,
+        arrowStyle: .arrow
+    ))
+    expectEqual(header.debugDisplayState.uploadText, "—")
+    expectEqual(header.debugDisplayState.downloadText, "—")
+    expectEqual(header.debugDisplayState.isMutedState, true)
+
+    // 10. Real offscreen rendering smoke test across Light/Dark, active/hovered/idle/offline states
+    func viewHasDrawnPixels(_ view: NSView, appearanceName: NSAppearance.Name) -> Bool {
+        let widthPx = max(1, Int((view.bounds.width * 2.0).rounded()))
+        let heightPx = max(1, Int((view.bounds.height * 2.0).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: widthPx,
+            pixelsHigh: heightPx,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: widthPx * 4,
+            bitsPerPixel: 32
+        ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            return false
+        }
+        let appearance = NSAppearance(named: appearanceName)
+        view.appearance = appearance
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        ctx.cgContext.scaleBy(x: 2.0, y: 2.0)
+        appearance?.performAsCurrentDrawingAppearance {
+            view.displayIgnoringOpacity(view.bounds, in: ctx)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let data = rep.bitmapData else { return false }
+        let totalBytes = widthPx * heightPx * 4
+        var idx = 3
+        while idx < totalBytes {
+            if data[idx] > 0 { return true }
+            idx += 4
+        }
+        return false
+    }
+
+    let longNameOnline = ActiveNetworkInfo(
+        isOffline: false,
+        isWiFi: false,
+        interfaceDisplayName: "USB 10/100/1000 LAN Gigabit Ethernet Adapter",
+        bsdName: "en5",
+        localIPv4: "192.168.100.200"
+    )
+    header.update(snapshot: MenuHeaderSnapshot(
+        history: history,
+        currentUploadBytesPerSec: 256 * 1024,
+        currentDownloadBytesPerSec: 12 * 1024 * 1024,
+        refreshInterval: 2.0,
+        windowSeconds: 120.0,
+        networkInfo: longNameOnline,
+        unitMode: .bytes,
+        arrowStyle: .arrow
+    ))
+    header.simulateSparklineHover(atPlotX: slot51X)
+    expectEqual(viewHasDrawnPixels(header, appearanceName: .aqua), true, "active hovered MenuHeaderView must render pixels in Light mode")
+    expectEqual(viewHasDrawnPixels(header, appearanceName: .darkAqua), true, "active hovered MenuHeaderView must render pixels in Dark mode")
+
+    header.resetTransientState()
+    header.update(snapshot: MenuHeaderSnapshot(
+        history: idleHistory,
+        currentUploadBytesPerSec: 0,
+        currentDownloadBytesPerSec: 0,
+        refreshInterval: 2.0,
+        windowSeconds: 120.0,
+        networkInfo: offlineInfo,
+        unitMode: .bytes,
+        arrowStyle: .arrow
+    ))
+    expectEqual(viewHasDrawnPixels(header, appearanceName: .darkAqua), true, "idle offline MenuHeaderView must render baselines & identity row")
+}
+
+private func testSettingsStorePersistenceAndFallbacks() {
+    let suiteName = "com.wave.tests.settings.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        expect(false, "failed to create isolated UserDefaults suite")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    // 1. Fresh defaults
+    let fresh = SettingsStore(defaults: defaults)
+    expectEqual(fresh.refreshInterval, 1.0)
+    expectEqual(fresh.unitMode, .bytes)
+    expectEqual(fresh.displayStyle, .standard)
+    expectEqual(fresh.arrowStyle, .arrow)
+    expectEqual(fresh.selectedInterfaceBSDName, "")
+
+    // 2. Round-trip persistence
+    fresh.refreshInterval = 2.0
+    fresh.unitMode = .bits
+    fresh.displayStyle = .compact
+    fresh.arrowStyle = .triangle
+    fresh.selectedInterfaceBSDName = "en5"
+
+    let reloaded = SettingsStore(defaults: defaults)
+    expectEqual(reloaded.refreshInterval, 2.0)
+    expectEqual(reloaded.unitMode, .bits)
+    expectEqual(reloaded.displayStyle, .compact)
+    expectEqual(reloaded.arrowStyle, .triangle)
+    expectEqual(reloaded.selectedInterfaceBSDName, "en5")
+
+    // 3. Corrupted / unsupported values safely fall back to defaults and legacy coloredIcons key is cleaned up
+    defaults.set(-5.0, forKey: "wave.settings.refreshInterval")
+    defaults.set("invalid_unit", forKey: "wave.settings.unitMode")
+    defaults.set("invalid_style", forKey: "wave.settings.displayStyle")
+    defaults.set("invalid_arrow", forKey: "wave.settings.arrowStyle")
+    defaults.set(true, forKey: "wave.settings.coloredIcons")
+
+    let recovered = SettingsStore(defaults: defaults)
+    expectEqual(recovered.refreshInterval, 1.0, "unsupported interval must fall back to 1s")
+    expectEqual(recovered.unitMode, .bytes, "corrupted unit mode must fall back to bytes")
+    expectEqual(recovered.displayStyle, .standard, "corrupted display style must fall back to standard")
+    expectEqual(recovered.arrowStyle, .arrow, "corrupted arrow style must fall back to classic arrow")
+    expectEqual(defaults.object(forKey: "wave.settings.coloredIcons") == nil, true, "legacy coloredIcons key must be removed on init")
+}
+
+private func testStatusBarRendererOffscreenRendering() {
+    func imageHasPixels(_ image: NSImage) -> Bool {
+        let widthPx = max(1, Int((image.size.width * 2.0).rounded()))
+        let heightPx = max(1, Int((image.size.height * 2.0).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: widthPx,
+            pixelsHigh: heightPx,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: widthPx * 4,
+            bitsPerPixel: 32
+        ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+            return false
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        ctx.cgContext.scaleBy(x: 2.0, y: 2.0)
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let data = rep.bitmapData else { return false }
+        let totalBytes = widthPx * heightPx * 4
+        var idx = 3
+        while idx < totalBytes {
+            if data[idx] > 0 { return true }
+            idx += 4
+        }
+        return false
+    }
+
+    for style in DisplayStyle.allCases {
+        let expectedWidth = StatusBarRenderer.itemWidth(for: style)
+        for arrow in ArrowStyle.allCases {
+            for isOffline in [false, true] {
+                let upText = (style == .wave) ? "" : (style == .compact ? "999 G" : "999 GB/s")
+                let downText = (style == .wave) ? "" : (style == .compact ? "1.00 M" : "1.00 Gbps")
+                let img = StatusBarRenderer.render(
+                    uploadText: upText,
+                    downloadText: downText,
+                    arrowStyle: arrow,
+                    displayStyle: style,
+                    isOffline: isOffline
+                )
+                expectEqual(img.size.width, expectedWidth, "width mismatch for \(style)/\(arrow)/offline=\(isOffline)")
+                expectEqual(img.size.height, StatusBarRenderer.itemHeight)
+                expectEqual(img.isTemplate, true, "menu bar status image must stay monochrome template")
+                expectEqual(imageHasPixels(img), true, "rendered image must contain visible ink for \(style)/\(arrow)/offline=\(isOffline)")
+            }
+        }
+    }
+
+    for arrow in ArrowStyle.allCases {
+        let attachment = StatusBarRenderer.menuInlinePreviewAttachment(for: arrow, color: .secondaryLabelColor)
+        expectEqual(attachment.image?.size, NSSize(width: 19, height: 12))
+        expectEqual(attachment.image.map(imageHasPixels) ?? false, true, "inline arrow preview must render visible pixels")
+    }
+    let waveAttachment = StatusBarRenderer.menuWavePreviewAttachment(color: .secondaryLabelColor)
+    expectEqual(waveAttachment.image?.size, NSSize(width: 19, height: 12))
+    expectEqual(waveAttachment.image.map(imageHasPixels) ?? false, true, "inline wave preview must render visible pixels")
+}
+
 @main
 struct RegressionTests {
     static func main() {
@@ -1051,6 +1496,9 @@ struct RegressionTests {
         testSpeedHistoryBuffer()
         testWaveSparklineScale()
         testSparklineScrubSample()
+        testMenuHeaderViewInteractiveScrubbing()
+        testSettingsStorePersistenceAndFallbacks()
+        testStatusBarRendererOffscreenRendering()
         testNetworkMonitorSampling()
         testUpdateCheckerVersionsAndParsing()
         testUpdateCheckerStateCallbacks()

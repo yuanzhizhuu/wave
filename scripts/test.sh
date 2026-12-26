@@ -21,13 +21,16 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/SleepLifecycleState.swift" \
-    "$ROOT_DIR/Sources/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/MenuHeaderView.swift" \
-    "$ROOT_DIR/Sources/UpdateChecker.swift" \
+    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
+    "$ROOT_DIR/Sources/Core/SleepLifecycleState.swift" \
+    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
+    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
+    "$ROOT_DIR/Sources/Core/UpdateChecker.swift" \
+    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
+    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
+    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
+    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
+    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
     "$ROOT_DIR/Tests/RegressionTests.swift" \
     -o "$TEST_BIN"
 

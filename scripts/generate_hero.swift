@@ -335,7 +335,7 @@ func tone(_ hex: Int) -> CGColor {
 
 func renderHeader(appearance: NSAppearance, scale: CGFloat, history: [SpeedHistoryPoint],
                   liveUp: Double, liveDown: Double) -> CGImage {
-    // Render REAL compiled MenuHeaderView from Sources/MenuHeaderView.swift
+    // Render REAL compiled MenuHeaderView from Sources/UI/MenuHeaderView.swift
     let headerView = MenuHeaderView(frame: NSRect(origin: .zero, size: MenuHeaderView.defaultSize))
     let netInfo = ActiveNetworkInfo(
         isOffline: false,

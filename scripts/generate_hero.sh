@@ -28,11 +28,14 @@ swiftc \
     -framework Network \
     -framework SystemConfiguration \
     -framework ServiceManagement \
-    "$ROOT_DIR/Sources/NetworkMonitor.swift" \
-    "$ROOT_DIR/Sources/SpeedFormatter.swift" \
-    "$ROOT_DIR/Sources/SettingsStore.swift" \
-    "$ROOT_DIR/Sources/StatusBarRenderer.swift" \
-    "$ROOT_DIR/Sources/MenuHeaderView.swift" \
+    "$ROOT_DIR/Sources/Core/NetworkMonitor.swift" \
+    "$ROOT_DIR/Sources/Core/SpeedFormatter.swift" \
+    "$ROOT_DIR/Sources/Core/SettingsStore.swift" \
+    "$ROOT_DIR/Sources/UI/StatusBarRenderer.swift" \
+    "$ROOT_DIR/Sources/UI/SparklineModel.swift" \
+    "$ROOT_DIR/Sources/UI/WaveSparklineView.swift" \
+    "$ROOT_DIR/Sources/UI/NetworkIdentityRowView.swift" \
+    "$ROOT_DIR/Sources/UI/MenuHeaderView.swift" \
     "$ROOT_DIR/scripts/generate_hero.swift" \
     "$ROOT_DIR/scripts/generate_social_preview.swift" \
     -o "$HERO_BIN"
