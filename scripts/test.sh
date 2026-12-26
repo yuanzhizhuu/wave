@@ -22,6 +22,7 @@ swiftc \
     -framework SystemConfiguration \
     -framework ServiceManagement \
     "$ROOT_DIR/Sources/NetworkMonitor.swift" \
+    "$ROOT_DIR/Sources/SleepLifecycleState.swift" \
     "$ROOT_DIR/Sources/SpeedFormatter.swift" \
     "$ROOT_DIR/Sources/SettingsStore.swift" \
     "$ROOT_DIR/Sources/StatusBarRenderer.swift" \

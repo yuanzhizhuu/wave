@@ -206,6 +206,7 @@ private func testSparklineScrubSample() {
     points[31] = SpeedHistoryPoint(uploadBytesPerSec: 500_000, downloadBytesPerSec: 50_000_000, timestamp: 31)
     points[40] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 200_000_000, timestamp: 40)
     points[41] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 260_000_000, timestamp: 41)
+    points[58] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 0, timestamp: 58)
     points[59] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 1_023.9, timestamp: 59)
 
     let slot30X = plotLeft + 30.0 * 4.0 // 125.0 pt
@@ -259,6 +260,148 @@ private func testSparklineScrubSample() {
     expectNear(latest?.uploadBytesPerSec ?? 0, 1_024, tolerance: 1e-3)
     expectEqual(latest?.downloadBytesPerSec, 0)
     expectEqual(latest?.dimsRightSide, false, "rightmost edge should not dim right side")
+
+    // 6. Partially filled history must never fabricate interpolated speeds to the left of the first recorded sample
+    var singlePointHistory = (0..<60).map { _ in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 0)
+    }
+    singlePointHistory[59] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 10 * 1024 * 1024, timestamp: 100)
+    expectEqual(
+        SparklineScrubSample.resolve(atX: plotRight - 1.5, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory),
+        nil,
+        "left of the only recorded sample must be treated as no data"
+    )
+    expectEqual(
+        SparklineScrubSample.resolve(atX: plotRight - 0.1, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory),
+        nil,
+        "immediately left of the only recorded sample must still be no data"
+    )
+    let singleExact = SparklineScrubSample.resolve(atX: plotRight, plotLeft: plotLeft, plotRight: plotRight, points: singlePointHistory)
+    expectEqual(singleExact?.isDownloadActive, false, "single recorded sample cannot form a curve segment and stays on clean baselines")
+    expectEqual(singleExact?.downloadBytesPerSec, 0)
+
+    var partialHistory = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: i < 30 ? 0 : Double(i))
+    }
+    partialHistory[30] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 10 * 1024 * 1024, timestamp: 30)
+    partialHistory[31] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 5 * 1024 * 1024, timestamp: 31)
+    expectEqual(
+        SparklineScrubSample.resolve(atX: slot30X - 1.0, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory),
+        nil,
+        "2 pt band left of first recorded point must not interpolate against unrecorded zero"
+    )
+    let partialStart = SparklineScrubSample.resolve(atX: slot30X, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
+    expectNear(partialStart?.downloadBytesPerSec ?? 0, 10 * 1024 * 1024, tolerance: 1.0)
+    let partialMid = SparklineScrubSample.resolve(atX: slot30X + 2.0, plotLeft: plotLeft, plotRight: plotRight, points: partialHistory)
+    expect(partialMid != nil && (partialMid!.downloadBytesPerSec < 10 * 1024 * 1024) && (partialMid!.downloadBytesPerSec > 5 * 1024 * 1024),
+           "recorded segment right of first sample must preserve continuous interpolation")
+
+    // 7. Stroke active ranges match scrub active dots 1:1 across isolated 0 valleys (no solid colored line over gray-dot zones)
+    var singleZeroValley = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: Double(i + 1))
+    }
+    singleZeroValley[29] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 2_048, timestamp: 30)
+    singleZeroValley[30] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 31)
+    singleZeroValley[31] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 2_048, timestamp: 32)
+    let valleyHeights = singleZeroValley.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
+    let valleySlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: valleyHeights)
+
+    let leftRange = SparklineScrubSample.activeStrokeRange(
+        h0: valleyHeights[29], h1: valleyHeights[30],
+        m0: valleySlopes[29], m1: valleySlopes[30]
+    )
+    let rightRange = SparklineScrubSample.activeStrokeRange(
+        h0: valleyHeights[30], h1: valleyHeights[31],
+        m0: valleySlopes[30], m1: valleySlopes[31]
+    )
+    expect(leftRange != nil && leftRange!.start == 0.0 && leftRange!.end > 0.3 && leftRange!.end < 0.7,
+           "descending low-speed ramp into 0 must trim sub-1 KB/s tail cleanly")
+    expect(rightRange != nil && rightRange!.end == 1.0 && rightRange!.start > 0.3 && rightRange!.start < 0.7,
+           "ascending low-speed ramp out of 0 must trim sub-1 KB/s tail cleanly")
+
+    // Probe every 0.25 pt across [slot29, slot31] away from the exact crossing boundary: stroke ink == colored dot
+    let slot29X = plotLeft + 29.0 * 4.0
+    for step in 0...32 {
+        let probeX = slot29X + CGFloat(step) * 0.25
+        let pos = Double((probeX - plotLeft) / (plotRight - plotLeft)) * 59.0
+        let seg = min(30, Int(floor(pos)))
+        let t = pos - Double(seg)
+        let segRange = (seg == 29) ? leftRange! : rightRange!
+        // Skip points within 1e-3 of the exact boundary where floating-point rounding flips
+        if abs(t - segRange.start) < 1e-3 || abs(t - segRange.end) < 1e-3 { continue }
+        let hasColoredInk = (t >= segRange.start && t <= segRange.end)
+        let scrub = SparklineScrubSample.resolve(atX: probeX, plotLeft: plotLeft, plotRight: plotRight, points: singleZeroValley)!
+        expectEqual(scrub.isDownloadActive, hasColoredInk, "colored stroke and colored hover dot must agree 1:1 at x=\(probeX)")
+    }
+
+    // 8. Monotone slopes ignore unrecorded left-padding slots so first recorded segment keeps true boundary tangent
+    let partialHeights = partialHistory.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
+    let paddedSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: partialHeights, startIndex: 30)
+    let trimmedSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: Array(partialHeights[30...]))
+    expect(paddedSlopes.prefix(30).allSatisfy { $0 == 0 }, "unrecorded left-padding slots must have zero slope")
+    expect(paddedSlopes[30] < 0, "descending first recorded sample must keep negative boundary slope instead of flattening to 0")
+    for offset in 0..<trimmedSlopes.count {
+        expectNear(paddedSlopes[30 + offset], trimmedSlopes[offset], tolerance: 1e-9, "recorded slope at \(30 + offset) must match trimmed slice")
+    }
+    let singlePointHeights = singlePointHistory.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
+    let singlePointSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: singlePointHeights, startIndex: 59)
+    expect(singlePointSlopes.allSatisfy { $0 == 0 }, "single recorded sample must produce all-zero slopes")
+
+    // 9. Minimum recognizable geometry (span >= 2 × waveLineWidth [2.4 pt] OR peakHeight >= 1 × waveLineWidth [1.2 pt])
+    var speckHistory = (0..<60).map { i in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: Double(i + 1))
+    }
+    speckHistory[10] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 0, timestamp: 11) // 0.00 pt wide, 0.37 pt tall -> hidden
+    speckHistory[20] = SpeedHistoryPoint(uploadBytesPerSec: 1_228, downloadBytesPerSec: 0, timestamp: 21) // ~2.02 pt wide (< 2.4), 0.44 pt tall (< 1.2) -> hidden
+    speckHistory[30] = SpeedHistoryPoint(uploadBytesPerSec: 1_536, downloadBytesPerSec: 0, timestamp: 31) // ~3.01 pt wide (>= 2.4), 0.55 pt tall -> visible
+    speckHistory[40] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 0, timestamp: 41) // sustained 2-tick 1 KB/s (>= 4 pt wide) -> visible
+    speckHistory[41] = SpeedHistoryPoint(uploadBytesPerSec: 1_024, downloadBytesPerSec: 0, timestamp: 42)
+    let speckHeights = speckHistory.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
+    let speckSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: speckHeights, startIndex: 0)
+    let speckRuns = SparklineScrubSample.computeActiveRuns(
+        heightsPt: speckHeights,
+        unitSlopes: speckSlopes,
+        startIndex: 0,
+        stepX: 4.0
+    )
+    expectEqual(speckRuns.count, 2, "isolated >= 2.4 pt wide wave and sustained 2-tick low-speed run should survive filter")
+    let speck10 = SparklineScrubSample.resolve(atX: plotLeft + 10.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: speckHistory)
+    expectEqual(speck10?.isUploadActive, false, "isolated 1.00 KB/s speck must stay idle on hover")
+    expectEqual(speck10?.uploadBytesPerSec, 0)
+    let speck20 = SparklineScrubSample.resolve(atX: plotLeft + 20.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: speckHistory)
+    expectEqual(speck20?.isUploadActive, false, "isolated 1.20 KB/s flat pill (< 2.4 pt wide & < 1.2 pt tall) must stay idle on hover")
+    expectEqual(speck20?.uploadBytesPerSec, 0)
+    let visible30 = SparklineScrubSample.resolve(atX: plotLeft + 30.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: speckHistory)
+    expectEqual(visible30?.isUploadActive, true, "isolated 1.50 KB/s wave (>= 2.4 pt wide) must stay active")
+    expectNear(visible30?.uploadBytesPerSec ?? 0, 1_536, tolerance: 1e-3)
+    let sustained40 = SparklineScrubSample.resolve(atX: plotLeft + 40.0 * 4.0, plotLeft: plotLeft, plotRight: plotRight, points: speckHistory)
+    expectEqual(sustained40?.isUploadActive, true, "sustained low-speed flat line (>= 2.4 pt wide) must stay active")
+    expectNear(sustained40?.uploadBytesPerSec ?? 0, 1_024, tolerance: 1e-3)
+
+    // Single recorded sample (0 or 1 sample total) produces no active runs (stays on clean baselines without floating dot);
+    // once a 2nd recorded sample arrives, a narrow tall boundary spike (peak >= 1.2 pt) renders immediately even at tight pitch.
+    let singleRuns = SparklineScrubSample.computeActiveRuns(
+        heightsPt: singlePointHeights,
+        unitSlopes: singlePointSlopes,
+        startIndex: 59,
+        stepX: 4.0
+    )
+    expectEqual(singleRuns.count, 0, "single recorded sample must not draw a floating isolated dot")
+
+    var twoPointCliff = (0..<60).map { _ in
+        SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 0)
+    }
+    twoPointCliff[58] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 0, timestamp: 59)
+    twoPointCliff[59] = SpeedHistoryPoint(uploadBytesPerSec: 0, downloadBytesPerSec: 4_096, timestamp: 60) // height = 1.32 pt >= 1.2 pt
+    let cliffH = twoPointCliff.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
+    let cliffSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: cliffH, startIndex: 58)
+    let narrowTallRuns = SparklineScrubSample.computeActiveRuns(
+        heightsPt: cliffH,
+        unitSlopes: cliffSlopes,
+        startIndex: 58,
+        stepX: 1.0 // artificially tight pitch (< 2.4 pt horizontal span), height 1.32 pt >= 1.2 pt must still keep it visible
+    )
+    expectEqual(narrowTallRuns.count, 1, "narrow tall spike (height >= 1.2 pt) must remain visible regardless of narrow horizontal span")
 }
 
 private func testNetworkMonitorSampling() {
@@ -510,6 +653,60 @@ private func testNetworkMonitorSampling() {
         primaryBSDName: "utun4"
     )
     expectEqual(monitor.activeNetworkInfo().bsdName, "en0", "non-physical VPN PrimaryInterface must fall back to physical interface")
+
+    // 13. SCDynamicStore rescan trigger detects new hardware, unplugged interfaces, and hot-swapped if_index changes
+    let known: Set<String> = ["en0", "en5"]
+    let cachedIndex: [String: UInt32] = ["en0": 4, "en5": 12]
+    expectEqual(
+        NetworkMonitor.shouldRescanInterfacesForDynamicStoreKeys(
+            ["State:/Network/Interface/en5/IPv4"],
+            knownBSDNames: known,
+            cachedNameToIndex: cachedIndex,
+            liveIndexLookup: { $0 == "en5" ? 12 : 4 }
+        ),
+        false,
+        "known interface with unchanged kernel index should not force rescan"
+    )
+    expectEqual(
+        NetworkMonitor.shouldRescanInterfacesForDynamicStoreKeys(
+            ["State:/Network/Interface/en5/IPv4"],
+            knownBSDNames: known,
+            cachedNameToIndex: cachedIndex,
+            liveIndexLookup: { $0 == "en5" ? 13 : 4 }
+        ),
+        true,
+        "hot-swapped interface reusing en5 with new kernel index must trigger rescan"
+    )
+    expectEqual(
+        NetworkMonitor.shouldRescanInterfacesForDynamicStoreKeys(
+            ["State:/Network/Interface/en5/IPv4"],
+            knownBSDNames: known,
+            cachedNameToIndex: cachedIndex,
+            liveIndexLookup: { $0 == "en5" ? 0 : 4 }
+        ),
+        true,
+        "unplugged interface whose kernel index disappeared must trigger rescan"
+    )
+    expectEqual(
+        NetworkMonitor.shouldRescanInterfacesForDynamicStoreKeys(
+            ["State:/Network/Interface/en6/IPv4"],
+            knownBSDNames: known,
+            cachedNameToIndex: cachedIndex,
+            liveIndexLookup: { _ in 15 }
+        ),
+        true,
+        "newly attached physical interface must trigger rescan"
+    )
+    expectEqual(
+        NetworkMonitor.shouldRescanInterfacesForDynamicStoreKeys(
+            ["State:/Network/Interface/utun4/IPv4", "State:/Network/Interface/bridge0/IPv4", "State:/Network/Global/IPv4"],
+            knownBSDNames: known,
+            cachedNameToIndex: cachedIndex,
+            liveIndexLookup: { _ in 99 }
+        ),
+        false,
+        "virtual interfaces and global keys must not trigger hardware rescan"
+    )
 }
 
 private func testUpdateCheckerVersionsAndParsing() {
@@ -591,9 +788,9 @@ private func testUpdateCheckerStateCallbacks() {
     var autoFoundCount = 0
     var pendingReply: ((UpdateCheckResult) -> Void)?
 
-    let checker1 = UpdateChecker(defaults: defaults) { _, reply in
+    let checker1 = UpdateChecker(defaults: defaults, customCheckRunner: { _, reply in
         pendingReply = reply
-    }
+    })
     checker1.onScheduleNextCheck = { scheduledDelay = $0 }
     checker1.onCheckingStateChanged = { stateLog.append($0) }
 
@@ -677,6 +874,176 @@ private func testUpdateCheckerStateCallbacks() {
     expectEqual(checker1.freshAvailableRelease(now: now + 10), nil, "skipped release must not short-circuit manual check")
 }
 
+private func testUpdateCheckerScheduling() {
+    let suiteName = "com.wave.tests.schedule.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        expect(false, "failed to create isolated UserDefaults suite")
+        return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    var currentNow: TimeInterval = 1_750_000_000
+    var runCount = 0
+    var scheduledDelay: TimeInterval?
+    var nextResult: UpdateCheckResult = .failed("offline")
+
+    let checker = UpdateChecker(
+        defaults: defaults,
+        nowProvider: { currentNow },
+        customCheckRunner: { _, reply in
+            runCount += 1
+            reply(nextResult)
+        }
+    )
+    checker.onScheduleNextCheck = { scheduledDelay = $0 }
+
+    // 1. Fresh state has no prior schedule -> immediately due
+    expectEqual(checker.remainingIntervalUntilNextCheck(), 0)
+
+    // 2. First check fails -> schedules 1h retry; wake at +20m preserves exact 40m remaining (no early retry)
+    checker.checkAutomatically(force: true) { _ in }
+    pumpMainRunLoop(until: { runCount == 1 && !checker.isChecking })
+    expectEqual(scheduledDelay, UpdateChecker.failureRetryInterval)
+
+    currentNow += 20 * 60
+    scheduledDelay = nil
+    checker.checkAutomatically(force: false) { _ in }
+    pumpMainRunLoop(until: { scheduledDelay != nil })
+    expectEqual(runCount, 1, "wake before retry deadline must not trigger early retry")
+    expectNear(scheduledDelay ?? 0, 40 * 60, tolerance: 1e-6, "wake must reschedule exact remaining retry interval")
+
+    // 3. Advancing past the 1h retry deadline -> wake triggers retry immediately
+    currentNow += 40 * 60 + 1
+    nextResult = .upToDate(currentVersion: "2.4.5")
+    scheduledDelay = nil
+    checker.checkAutomatically(force: false) { _ in }
+    pumpMainRunLoop(until: { runCount == 2 && !checker.isChecking })
+    expectEqual(scheduledDelay, UpdateChecker.automaticCheckInterval, "successful retry resets to 24h cycle")
+
+    // 4. Wake 6h after success -> does not re-check, reschedules exact 18h remaining
+    currentNow += 6 * 3600
+    scheduledDelay = nil
+    checker.checkAutomatically(force: false) { _ in }
+    pumpMainRunLoop(until: { scheduledDelay != nil })
+    expectEqual(runCount, 2)
+    expectNear(scheduledDelay ?? 0, 18 * 3600, tolerance: 1e-6)
+
+    // 5. Forced launch check fails only 6h after a prior success -> sleep/wake at +15m keeps 45m retry (not pushed to ~18h)
+    nextResult = .failed("timeout")
+    scheduledDelay = nil
+    checker.checkAutomatically(force: true) { _ in }
+    pumpMainRunLoop(until: { runCount == 3 && !checker.isChecking })
+    expectEqual(scheduledDelay, UpdateChecker.failureRetryInterval)
+
+    currentNow += 15 * 60
+    scheduledDelay = nil
+    checker.checkAutomatically(force: false) { _ in }
+    pumpMainRunLoop(until: { scheduledDelay != nil })
+    expectEqual(runCount, 3)
+    expectNear(scheduledDelay ?? 0, 45 * 60, tolerance: 1e-6, "retry after recent success must not be pushed back to 24h window")
+
+    // 6. Retry executes right at the 1h mark
+    currentNow += 45 * 60
+    nextResult = .upToDate(currentVersion: "2.4.5")
+    checker.checkAutomatically(force: false) { _ in }
+    pumpMainRunLoop(until: { runCount == 4 && !checker.isChecking })
+
+    // 7. System clock rollback (>24h remaining) re-anchors cleanly to 24h instead of stalling indefinitely
+    currentNow -= 48 * 3600
+    expectNear(
+        checker.remainingIntervalUntilNextCheck(),
+        UpdateChecker.automaticCheckInterval,
+        tolerance: 1e-6,
+        "clock rollback must re-anchor to automaticCheckInterval"
+    )
+
+    // 8. Legacy lastSilentCheckTimestamp upgrade compatibility (normal elapsed + clock rollback)
+    defaults.removeObject(forKey: "wave.update.nextCheckTimestamp")
+    defaults.set(currentNow - 10 * 3600, forKey: "wave.update.lastSilentCheckTimestamp")
+    expectNear(
+        checker.remainingIntervalUntilNextCheck(),
+        14 * 3600,
+        tolerance: 1e-6,
+        "legacy timestamp should honor remaining 24h interval"
+    )
+    defaults.set(currentNow + 5 * 3600, forKey: "wave.update.lastSilentCheckTimestamp")
+    expectNear(
+        checker.remainingIntervalUntilNextCheck(),
+        UpdateChecker.automaticCheckInterval,
+        tolerance: 1e-6,
+        "legacy timestamp ahead of clock should re-anchor cleanly"
+    )
+}
+
+private func testSleepLifecycleStateMachine() {
+    // 1. Standard system sleep -> wake with awake display
+    var state = SleepLifecycleState()
+    expectEqual(state.isPaused, false)
+    expectEqual(state.apply(.systemWillSleep), .pause)
+    expectEqual(state.isPaused, true)
+    expectEqual(state.apply(.systemWillSleep), .unchanged, "duplicate system sleep must be idempotent")
+    expectEqual(state.apply(.systemDidWake(allDisplaysAsleep: false)), .resume)
+    expectEqual(state.isPaused, false)
+
+    // 2. Display sleep -> display wake
+    expectEqual(state.apply(.displayDidSleep), .pause)
+    expectEqual(state.apply(.displayDidSleep), .unchanged, "duplicate display sleep must be idempotent")
+    expectEqual(state.apply(.displayDidWake), .resume)
+    expectEqual(state.isPaused, false)
+
+    // 3. Display sleeps first, then system sleeps -> Dark Wake (Power Nap) stays paused -> display wakes resumes
+    expectEqual(state.apply(.displayDidSleep), .pause)
+    expectEqual(state.apply(.systemWillSleep), .unchanged, "already paused when system follows display into sleep")
+    expectEqual(state.apply(.systemDidWake(allDisplaysAsleep: true)), .unchanged, "Dark Wake must stay paused")
+    expectEqual(state.isSystemAsleep, false)
+    expectEqual(state.isDisplayAsleep, true)
+    expectEqual(state.isPaused, true)
+    expectEqual(state.apply(.displayDidWake), .resume)
+    expectEqual(state.isPaused, false)
+
+    // 4. Missed displayDidSleep before Dark Wake -> systemDidWake(allDisplaysAsleep: true) still pauses
+    var darkWakeState = SleepLifecycleState()
+    expectEqual(darkWakeState.apply(.systemDidWake(allDisplaysAsleep: true)), .pause, "Dark Wake with missed sleep must pause")
+    expectEqual(darkWakeState.isPaused, true)
+    expectEqual(darkWakeState.apply(.displayDidWake), .resume)
+
+    // 5. Clamshell mode: display + system sleep -> system wake with external display awake resumes immediately
+    var clamshell = SleepLifecycleState()
+    expectEqual(clamshell.apply(.displayDidSleep), .pause)
+    expectEqual(clamshell.apply(.systemWillSleep), .unchanged)
+    expectEqual(clamshell.apply(.systemDidWake(allDisplaysAsleep: false)), .resume, "clamshell wake with awake external display must resume")
+    expectEqual(clamshell.isPaused, false)
+
+    // 6. External display slow handshake: system wake returns nil while display flag is still asleep -> screenParametersChanged resumes
+    var externalMonitor = SleepLifecycleState()
+    expectEqual(externalMonitor.apply(.displayDidSleep), .pause)
+    expectEqual(externalMonitor.apply(.systemWillSleep), .unchanged)
+    expectEqual(externalMonitor.apply(.screenParametersChanged(allDisplaysAsleep: false)), .unchanged, "must not resume while system is still asleep")
+    expectEqual(externalMonitor.apply(.systemDidWake(allDisplaysAsleep: nil)), .unchanged, "stays paused until display handshake completes")
+    expectEqual(externalMonitor.apply(.screenParametersChanged(allDisplaysAsleep: true)), .unchanged, "still asleep displays must not resume")
+    expectEqual(externalMonitor.apply(.screenParametersChanged(allDisplaysAsleep: nil)), .unchanged, "unknown display state on params change must not resume")
+    expectEqual(externalMonitor.apply(.screenParametersChanged(allDisplaysAsleep: false)), .resume, "awake external display after wake must resume")
+    expectEqual(externalMonitor.isPaused, false)
+
+    // 7. Headless Mac (0 online displays -> allDisplaysAsleep == nil) resumes on system wake when display was not asleep
+    var headless = SleepLifecycleState()
+    expectEqual(headless.apply(.systemWillSleep), .pause)
+    expectEqual(headless.apply(.systemDidWake(allDisplaysAsleep: nil)), .resume, "headless Mac must not lock permanently paused on wake")
+    expectEqual(headless.isPaused, false)
+
+    // 8. Menu-open fallback wake recovery
+    var menuRecovery = SleepLifecycleState()
+    expectEqual(menuRecovery.apply(.menuWillOpen(allDisplaysAsleep: false)), .unchanged, "menu open while already awake is a no-op")
+    expectEqual(menuRecovery.apply(.displayDidSleep), .pause)
+    expectEqual(menuRecovery.apply(.menuWillOpen(allDisplaysAsleep: true)), .unchanged, "must not recover if displays are still asleep")
+    expectEqual(menuRecovery.apply(.menuWillOpen(allDisplaysAsleep: false)), .resume, "menu open with awake display recovers missed wake")
+    expectEqual(menuRecovery.isPaused, false)
+
+    expectEqual(menuRecovery.apply(.systemWillSleep), .pause)
+    expectEqual(menuRecovery.apply(.menuWillOpen(allDisplaysAsleep: nil)), .resume, "menu open with unknown display status still recovers")
+    expectEqual(menuRecovery.isPaused, false)
+}
+
 @main
 struct RegressionTests {
     static func main() {
@@ -687,6 +1054,8 @@ struct RegressionTests {
         testNetworkMonitorSampling()
         testUpdateCheckerVersionsAndParsing()
         testUpdateCheckerStateCallbacks()
+        testUpdateCheckerScheduling()
+        testSleepLifecycleStateMachine()
 
         if failedMessages.isEmpty {
             print("Wave regression tests passed (\(passedCount) assertions).")

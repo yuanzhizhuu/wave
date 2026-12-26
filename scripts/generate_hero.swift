@@ -1,104 +1,4 @@
 import Cocoa
-import CoreImage
-import ImageIO
-
-private func makeFallbackBackdrop(isDark: Bool, targetSize: CGSize) -> CGImage {
-    guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: Int(targetSize.width),
-        pixelsHigh: Int(targetSize.height),
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    ), let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
-        fatalError("Failed to allocate fallback backdrop")
-    }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = nsCtx
-    let ctx = nsCtx.cgContext
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let colors: CFArray = isDark
-        ? [
-            CGColor(red: 0.035, green: 0.065, blue: 0.130, alpha: 1.0),
-            CGColor(red: 0.048, green: 0.105, blue: 0.205, alpha: 1.0),
-            CGColor(red: 0.036, green: 0.080, blue: 0.160, alpha: 1.0)
-        ] as CFArray
-        : [
-            CGColor(red: 0.925, green: 0.945, blue: 0.972, alpha: 1.0),
-            CGColor(red: 0.886, green: 0.920, blue: 0.962, alpha: 1.0),
-            CGColor(red: 0.935, green: 0.953, blue: 0.976, alpha: 1.0)
-        ] as CFArray
-    if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.52, 1.0]) {
-        ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: targetSize.width, y: targetSize.height), options: [])
-    }
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.cgImage!
-}
-
-private func loadWallpaper(at path: String, isDark: Bool, targetSize: CGSize) -> CGImage {
-    guard FileManager.default.fileExists(atPath: path),
-          let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-          let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-        return makeFallbackBackdrop(isDark: isDark, targetSize: targetSize)
-    }
-
-    // Use the original ungraded photograph with clean 2:1 aspect-fill crop (no light/dark tinting)
-    let srcW = CGFloat(cg.width)
-    let srcH = CGFloat(cg.height)
-    let targetAspect = targetSize.width / targetSize.height
-    let cropW = srcW
-    let cropH = min(srcH, cropW / targetAspect)
-    let cropTopOffset = srcH * 0.03
-    let cropRect = CGRect(x: 0, y: cropTopOffset, width: cropW, height: cropH).integral
-
-    let cropped = cg.cropping(to: cropRect) ?? cg
-    guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: Int(targetSize.width),
-        pixelsHigh: Int(targetSize.height),
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    ), let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
-        fatalError("Failed to allocate wallpaper bitmap")
-    }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = nsCtx
-    let ctx = nsCtx.cgContext
-    ctx.interpolationQuality = .high
-    ctx.draw(cropped, in: CGRect(origin: .zero, size: targetSize))
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.cgImage!
-}
-
-private func makeFrostedGlassBackdrop(from baseCG: CGImage, blurRadiusPx: CGFloat, saturation: CGFloat) -> CGImage {
-    let img = CIImage(cgImage: baseCG)
-    var processed = img.clampedToExtent()
-    if let blur = CIFilter(name: "CIGaussianBlur") {
-        blur.setValue(processed, forKey: kCIInputImageKey)
-        blur.setValue(blurRadiusPx, forKey: kCIInputRadiusKey)
-        processed = blur.outputImage ?? processed
-    }
-    if let color = CIFilter(name: "CIColorControls") {
-        color.setValue(processed, forKey: kCIInputImageKey)
-        color.setValue(saturation, forKey: kCIInputSaturationKey)
-        processed = color.outputImage ?? processed
-    }
-    let gpuCtx = CIContext()
-    if let out = gpuCtx.createCGImage(processed, from: img.extent) {
-        return out
-    }
-    let swCtx = CIContext(options: [.useSoftwareRenderer: true])
-    return swCtx.createCGImage(processed, from: img.extent) ?? baseCG
-}
 
 private func renderNSView(_ view: NSView, appearance: NSAppearance, scale: CGFloat) -> CGImage {
     let pixelW = Int(view.bounds.width * scale)
@@ -129,7 +29,7 @@ private func renderNSView(_ view: NSView, appearance: NSAppearance, scale: CGFlo
     return cg
 }
 
-private func makeRealisticHistory() -> ([SpeedHistoryPoint], Double, Double) {
+func makeRealisticHistory() -> ([SpeedHistoryPoint], Double, Double) {
     // Natural 60-second network profile with independent upload & download bursts,
     // calm valleys, and an active download settling smoothly to 24.6 MB/s.
     let mb: Double = 1024.0 * 1024.0
@@ -174,7 +74,7 @@ private func readAppVersion(rootDir: URL) -> String {
     return version
 }
 
-private func drawSymbol(
+func drawSymbol(
     _ name: String,
     pointSize: CGFloat,
     weight: NSFont.Weight,
@@ -190,16 +90,10 @@ private func drawSymbol(
 }
 
 private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appVersion: String) {
-    let widthPt: CGFloat = 760
-    let heightPt: CGFloat = 380
-    let scale: CGFloat = 2.0
+    let widthPt: CGFloat = 672
+    let heightPt = widthPt / 2
+    let scale: CGFloat = 1520 / widthPt
     let pixelSize = CGSize(width: widthPt * scale, height: heightPt * scale)
-
-    let wallpaperPath = ProcessInfo.processInfo.environment["WAVE_HERO_WALLPAPER"]
-        ?? rootDir.appendingPathComponent("notes/hero-wallpaper.jpg").path
-    let baseWallpaper = loadWallpaper(at: wallpaperPath, isDark: isDark, targetSize: pixelSize)
-    let menuBarGlass = makeFrostedGlassBackdrop(from: baseWallpaper, blurRadiusPx: 34, saturation: isDark ? 1.30 : 1.20)
-    let menuGlass = makeFrostedGlassBackdrop(from: baseWallpaper, blurRadiusPx: 54, saturation: isDark ? 1.40 : 1.25)
 
     let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)!
 
@@ -229,19 +123,19 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
     ctx.addPath(outerPath)
     ctx.clip()
 
-    // 1. Wallpaper backdrop
-    ctx.draw(baseWallpaper, in: canvasRect)
+    // A subtle cool wash leaves the open menu as the highest contrast area.
+    let menuBarH: CGFloat = 28
+    drawDesktop(rootDir, canvasRect, dark: isDark, custom: ProcessInfo.processInfo.environment["WAVE_HERO_WALLPAPER"])
 
     // 2. Authentic macOS translucent menu bar (28 pt)
-    let menuBarH: CGFloat = 28
     let menuBarY = heightPt - menuBarH
     let menuBarRect = CGRect(x: 0, y: menuBarY, width: widthPt, height: menuBarH)
 
     ctx.saveGState()
     ctx.clip(to: menuBarRect)
-    ctx.draw(menuBarGlass, in: canvasRect)
+
     ctx.setFillColor(isDark
-        ? CGColor(red: 0.07, green: 0.10, blue: 0.13, alpha: 0.44)
+        ? CGColor(red: 0.15, green: 0.16, blue: 0.18, alpha: 0.66)
         : CGColor(red: 0.98, green: 0.99, blue: 1.00, alpha: 0.68))
     ctx.fill(menuBarRect)
     ctx.restoreGState()
@@ -255,7 +149,7 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
     let barMuted: NSColor = isDark ? NSColor(calibratedWhite: 0.97, alpha: 0.82) : NSColor(calibratedWhite: 0.08, alpha: 0.80)
 
     drawSymbol("apple.logo", pointSize: 13.0, weight: .medium, color: barInk, centeredAt: CGPoint(x: 20, y: menuBarY + 14.5))
-    let leftItems: [(String, Bool)] = [("Finder", true), ("File", false), ("Edit", false), ("View", false), ("Window", false)]
+    let leftItems: [(String, Bool)] = [("Finder", true), ("File", false), ("Edit", false), ("View", false), ("Go", false), ("Window", false), ("Help", false)]
     var lx: CGFloat = 41
     for (title, bold) in leftItems {
         let attrs: [NSAttributedString.Key: Any] = [
@@ -317,14 +211,14 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
     // 3. Refined macOS native dropdown menu (tighter real NSMenu row rhythm + layered shadow + Liquid Glass rim)
     let menuW: CGFloat = MenuHeaderView.defaultSize.width
     let menuH: CGFloat = MenuHeaderView.defaultSize.height + 112
-    let menuX = min(pillX, widthPt - menuW - 16)
+    let menuX = min(pillX, rightEdge - menuW)
     let menuY = menuBarY - 6 - menuH
     let menuRect = CGRect(x: menuX, y: menuY, width: menuW, height: menuH)
     let menuPath = CGPath(roundedRect: menuRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
 
     // Wide ambient shadow
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -16), blur: 38, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.54 : 0.20))
+    ctx.setShadow(offset: CGSize(width: 0, height: -16), blur: 38, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.42 : 0.14))
     ctx.addPath(menuPath)
     ctx.setFillColor(isDark
         ? CGColor(red: 0.09, green: 0.12, blue: 0.15, alpha: 0.72)
@@ -334,7 +228,7 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
 
     // Tighter contact shadow for crisp elevation
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 8, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.30 : 0.09))
+    ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 8, color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.25 : 0.07))
     ctx.addPath(menuPath)
     ctx.setFillColor(isDark
         ? CGColor(red: 0.09, green: 0.12, blue: 0.15, alpha: 0.60)
@@ -342,16 +236,9 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Frosted glass refraction of the wallpaper behind the menu
-    ctx.saveGState()
     ctx.addPath(menuPath)
-    ctx.clip()
-    ctx.draw(menuGlass, in: canvasRect)
-    ctx.setFillColor(isDark
-        ? CGColor(red: 0.10, green: 0.13, blue: 0.17, alpha: 0.72)
-        : CGColor(red: 0.98, green: 0.988, blue: 0.995, alpha: 0.84))
-    ctx.fill(menuRect)
-    ctx.restoreGState()
+    ctx.setFillColor(tone(isDark ? 0x292b30 : 0xfdfdfe))
+    ctx.fillPath()
 
     // Crisp specular glass border
     ctx.saveGState()
@@ -373,29 +260,8 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
         ctx.restoreGState()
     }
 
-    // Render REAL compiled MenuHeaderView from Sources/MenuHeaderView.swift
-    let headerView = MenuHeaderView(frame: NSRect(origin: .zero, size: MenuHeaderView.defaultSize))
-    let netInfo = ActiveNetworkInfo(
-        isOffline: false,
-        isWiFi: true,
-        interfaceDisplayName: "Wi-Fi",
-        bsdName: "en0",
-        localIPv4: "192.168.1.23"
-    )
-    let snapshot = MenuHeaderSnapshot(
-        history: history,
-        currentUploadBytesPerSec: liveUp,
-        currentDownloadBytesPerSec: liveDown,
-        refreshInterval: 1.0,
-        windowSeconds: 60.0,
-        networkInfo: netInfo,
-        unitMode: .bytes,
-        arrowStyle: .arrow
-    )
-    appearance.performAsCurrentDrawingAppearance {
-        headerView.update(snapshot: snapshot)
-    }
-    let headerCG = renderNSView(headerView, appearance: appearance, scale: scale)
+    let headerCG = renderHeader(appearance: appearance, scale: scale, history: history,
+                                liveUp: liveUp, liveDown: liveDown)
     let headerRect = CGRect(
         x: menuX,
         y: menuY + menuH - MenuHeaderView.defaultSize.height - 6,
@@ -454,16 +320,63 @@ private func renderShowcase(rootDir: URL, isDark: Bool, outputPath: String, appV
         fatalError("Failed to encode PNG")
     }
     do {
-        try png.write(to: URL(fileURLWithPath: outputPath))
+        try png.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
         print("Generated \(outputPath) (\(png.count) bytes)")
     } catch {
         fatalError("Failed to write \(outputPath): \(error)")
     }
 }
 
+func tone(_ hex: Int) -> CGColor {
+    CGColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+            blue: CGFloat(hex & 255) / 255, alpha: 1)
+}
+
+
+func renderHeader(appearance: NSAppearance, scale: CGFloat, history: [SpeedHistoryPoint],
+                  liveUp: Double, liveDown: Double) -> CGImage {
+    // Render REAL compiled MenuHeaderView from Sources/MenuHeaderView.swift
+    let headerView = MenuHeaderView(frame: NSRect(origin: .zero, size: MenuHeaderView.defaultSize))
+    let netInfo = ActiveNetworkInfo(
+        isOffline: false,
+        isWiFi: true,
+        interfaceDisplayName: "Wi-Fi",
+        bsdName: "en0",
+        localIPv4: "192.168.1.23"
+    )
+    let snapshot = MenuHeaderSnapshot(
+        history: history,
+        currentUploadBytesPerSec: liveUp,
+        currentDownloadBytesPerSec: liveDown,
+        refreshInterval: 1.0,
+        windowSeconds: 60.0,
+        networkInfo: netInfo,
+        unitMode: .bytes,
+        arrowStyle: .arrow
+    )
+    appearance.performAsCurrentDrawingAppearance {
+        headerView.update(snapshot: snapshot)
+    }
+    return renderNSView(headerView, appearance: appearance, scale: scale)
+}
+
+
+func drawDesktop(_ rootDir: URL, _ rect: CGRect, dark: Bool, custom: String? = nil) {
+    let name = dark ? "meina-yin.jpg" : "diego-romeo.jpg"
+    let path = custom ?? rootDir.appendingPathComponent("scripts/wallpapers/").appendingPathComponent(name).path
+    guard let image = NSImage(contentsOfFile: path) else { fatalError("Unreadable wallpaper: \(path)") }
+    // Place both photographed horizons one third of the way up, without stretching.
+    let scale = max(rect.width / image.size.width, rect.height / image.size.height)
+    let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+    let horizon = dark ? 0.73 : 0.675
+    let offset = custom == nil ? rect.height / 3 - size.height * (1 - horizon) : (rect.height - size.height) / 2
+    let bottom = rect.minY + min(0, max(rect.height - size.height, offset))
+    image.draw(in: CGRect(x: rect.midX - size.width / 2, y: bottom, width: size.width, height: size.height))
+}
+
 @main
 struct HeroRenderer {
-    static func main() {
+    static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
@@ -472,19 +385,18 @@ struct HeroRenderer {
             : FileManager.default.currentDirectoryPath)
         let appVersion = readAppVersion(rootDir: rootDir)
         let assetsDir = rootDir.appendingPathComponent("assets")
-        try? FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
 
         renderShowcase(
-            rootDir: rootDir,
-            isDark: false,
+            rootDir: rootDir, isDark: false,
             outputPath: assetsDir.appendingPathComponent("hero-light.png").path,
             appVersion: appVersion
         )
         renderShowcase(
-            rootDir: rootDir,
-            isDark: true,
+            rootDir: rootDir, isDark: true,
             outputPath: assetsDir.appendingPathComponent("hero-dark.png").path,
             appVersion: appVersion
         )
+        try renderSocialPreview(rootDir)
     }
 }

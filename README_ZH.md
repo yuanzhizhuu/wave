@@ -43,6 +43,7 @@ Wave 采用临时签名。首次打开如被系统拦截，可在「系统设置
 ```sh
 ./scripts/test.sh       # 运行回归测试
 ./scripts/build_dmg.sh  # 重新编译并生成 DMG
+./scripts/generate_hero.sh --with-icon  # 重新生成并校验应用图标和 GitHub 图片
 ```
 
 启动后会静默检查 GitHub Releases 更新，之后按周期复查。偏好与更新状态保存在系统 `UserDefaults` 中。

@@ -31,7 +31,8 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 final class UpdateChecker {
     static let releasesPageURL = URL(string: "https://github.com/yuanzhizhuu/wave/releases/latest")!
     private static let latestAPIURL = URL(string: "https://api.github.com/repos/yuanzhizhuu/wave/releases/latest")!
-    private static let lastSilentCheckKey = "wave.update.lastSilentCheckTimestamp"
+    private static let nextCheckKey = "wave.update.nextCheckTimestamp"
+    private static let legacyLastSilentCheckKey = "wave.update.lastSilentCheckTimestamp"
     private static let skippedVersionKey = "wave.update.skippedVersion"
     private static let lastAutoPromptedVersionKey = "wave.update.lastAutoPromptedVersion"
     static let automaticCheckInterval: TimeInterval = 24 * 60 * 60
@@ -55,6 +56,7 @@ final class UpdateChecker {
     }
 
     private let defaults: UserDefaults
+    private let nowProvider: () -> TimeInterval
     private let customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)?
     private(set) var isChecking = false
     private(set) var availableRelease: ReleaseInfo?
@@ -95,12 +97,13 @@ final class UpdateChecker {
 
     /// Returns the cached available release only when it is unskipped and still within `cachedReleaseFreshnessInterval`.
     /// Older cached entries return `nil` so explicit user clicks re-check GitHub for an even newer release.
-    func freshAvailableRelease(now: TimeInterval = Date().timeIntervalSince1970) -> ReleaseInfo? {
+    func freshAvailableRelease(now: TimeInterval? = nil) -> ReleaseInfo? {
+        let currentTime = now ?? nowProvider()
         guard let release = availableRelease,
               skippedVersion != release.version,
               let checkedAt = availableReleaseCheckedAt,
-              now >= checkedAt,
-              (now - checkedAt) < Self.cachedReleaseFreshnessInterval else {
+              currentTime >= checkedAt,
+              (currentTime - checkedAt) < Self.cachedReleaseFreshnessInterval else {
             return nil
         }
         return release
@@ -108,9 +111,11 @@ final class UpdateChecker {
 
     init(
         defaults: UserDefaults = .standard,
+        nowProvider: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 },
         customCheckRunner: ((String, @escaping (UpdateCheckResult) -> Void) -> Void)? = nil
     ) {
         self.defaults = defaults
+        self.nowProvider = nowProvider
         self.customCheckRunner = customCheckRunner
     }
 
@@ -127,16 +132,30 @@ final class UpdateChecker {
         return config
     }
 
-    /// Computes remaining seconds until the next automatic update check is due, handling clock rollbacks safely.
-    func remainingIntervalUntilNextCheck(now: TimeInterval = Date().timeIntervalSince1970) -> TimeInterval {
-        let lastCheck = defaults.double(forKey: Self.lastSilentCheckKey)
-        guard lastCheck > 0 else { return 0 }
-        if lastCheck > now {
-            // System clock rolled back; reset anchor and schedule a fresh interval rather than waiting indefinitely.
-            defaults.set(now, forKey: Self.lastSilentCheckKey)
+    /// Computes remaining seconds until the next scheduled update check (normal 24h cycle or 1h failure retry) is due,
+    /// handling system clock rollbacks and legacy timestamp migration safely.
+    func remainingIntervalUntilNextCheck(now: TimeInterval? = nil) -> TimeInterval {
+        let currentTime = now ?? nowProvider()
+        let storedNext = defaults.double(forKey: Self.nextCheckKey)
+        if storedNext > 0 {
+            let remaining = storedNext - currentTime
+            if remaining > Self.automaticCheckInterval {
+                // System clock rolled back; re-anchor to a fresh interval rather than waiting indefinitely.
+                defaults.set(currentTime + Self.automaticCheckInterval, forKey: Self.nextCheckKey)
+                return Self.automaticCheckInterval
+            }
+            return max(0, remaining)
+        }
+
+        // Backward-compatible read path for upgrades from versions that stored lastSilentCheckTimestamp.
+        let legacyLastCheck = defaults.double(forKey: Self.legacyLastSilentCheckKey)
+        guard legacyLastCheck > 0 else { return 0 }
+        if legacyLastCheck > currentTime {
+            defaults.set(currentTime + Self.automaticCheckInterval, forKey: Self.nextCheckKey)
+            defaults.removeObject(forKey: Self.legacyLastSilentCheckKey)
             return Self.automaticCheckInterval
         }
-        let elapsed = now - lastCheck
+        let elapsed = currentTime - legacyLastCheck
         return max(0, Self.automaticCheckInterval - elapsed)
     }
 
@@ -298,22 +317,22 @@ final class UpdateChecker {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isChecking = false
-            let now = Date().timeIntervalSince1970
+            let now = self.nowProvider()
             let nextDelay: TimeInterval
             switch result {
             case .updateAvailable(let release):
-                self.defaults.set(now, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = release
                 self.availableReleaseCheckedAt = now
                 nextDelay = Self.automaticCheckInterval
             case .upToDate:
-                self.defaults.set(now, forKey: Self.lastSilentCheckKey)
                 self.availableRelease = nil
                 self.availableReleaseCheckedAt = nil
                 nextDelay = Self.automaticCheckInterval
             case .failed:
                 nextDelay = Self.failureRetryInterval
             }
+            self.defaults.set(now + nextDelay, forKey: Self.nextCheckKey)
+            self.defaults.removeObject(forKey: Self.legacyLastSilentCheckKey)
             self.onScheduleNextCheck?(nextDelay)
             self.onCheckingStateChanged?(false)
             let completions = self.pendingCompletions

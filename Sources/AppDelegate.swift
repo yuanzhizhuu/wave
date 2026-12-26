@@ -15,13 +15,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var displayStyle: DisplayStyle
         var arrowStyle: ArrowStyle
         var selectedInterfaceBSDName: String
-        var isSystemAsleep: Bool
-        var isDisplayAsleep: Bool
+        var sleepState: SleepLifecycleState
         var isMenuOpen: Bool
         var menuOpenGeneration: UInt64
 
         var isPausedForSleep: Bool {
-            isSystemAsleep || isDisplayAsleep
+            sleepState.isPaused
         }
     }
 
@@ -99,8 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             displayStyle: settings.displayStyle,
             arrowStyle: settings.arrowStyle,
             selectedInterfaceBSDName: settings.selectedInterfaceBSDName,
-            isSystemAsleep: false,
-            isDisplayAsleep: false,
+            sleepState: SleepLifecycleState(),
             isMenuOpen: false,
             menuOpenGeneration: 0
         )
@@ -1039,20 +1037,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Apply latest in-memory history synchronously before AppKit draws frame 1 (zero stale-frame flash).
         let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
-        let (immediateSnapshot, needsWakeRecovery): (MenuHeaderSnapshot, Bool) = monitorQueue.sync {
+        let immediateSnapshot: MenuHeaderSnapshot = monitorQueue.sync {
             monitorConfig.isMenuOpen = true
             monitorConfig.menuOpenGeneration = openGeneration
-            let shouldRecover = monitorConfig.isPausedForSleep && (allDisplaysAsleep != true)
-            return (makeMenuHeaderSnapshotOnMonitorQueue(), shouldRecover)
+            return makeMenuHeaderSnapshotOnMonitorQueue()
         }
         menuHeaderView.update(snapshot: immediateSnapshot)
 
         monitorQueue.async { [weak self] in
             guard let self else { return }
             let previousInfo = self.lastNetworkInfo
-            if needsWakeRecovery && self.monitorConfig.isPausedForSleep {
-                self.monitorConfig.isSystemAsleep = false
-                self.monitorConfig.isDisplayAsleep = false
+            if self.monitorConfig.sleepState.apply(.menuWillOpen(allDisplaysAsleep: allDisplaysAsleep)) == .resume {
                 self.resumeFromSleepOnMonitorQueue()
             } else {
                 self.monitor.refreshPhysicalInterfaces()
@@ -1256,6 +1251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func pauseForSleepOnMonitorQueue() {
         consecutiveSampleFailures = 0
+        speedHistory.clear()
         rescheduleTimerOnMonitorQueue()
         monitor.stopPathMonitoring()
         resetDisplayedRatesOnMonitorQueue()
@@ -1281,7 +1277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resetDisplayedRatesOnMonitorQueue()
         rescheduleTimerOnMonitorQueue(fastFirstTick: true)
 
-        // Re-check after wake only if 24h have elapsed; otherwise UpdateChecker reschedules the exact remaining time.
+        // Re-check after wake only if the scheduled check (24h normal or 1h retry) is due;
+        // otherwise UpdateChecker reschedules the exact remaining time.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.wakeUpdateWorkItem?.cancel()
@@ -1293,67 +1290,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func applySleepLifecycleEventOnMonitorQueue(_ event: SleepLifecycleEvent) {
+        switch monitorConfig.sleepState.apply(event) {
+        case .pause:
+            pauseForSleepOnMonitorQueue()
+        case .resume:
+            resumeFromSleepOnMonitorQueue()
+        case .unchanged:
+            break
+        }
+    }
+
     @objc private func handleSystemSleep() {
         monitorQueue.async { [weak self] in
-            guard let self else { return }
-            let wasPaused = self.monitorConfig.isPausedForSleep
-            self.monitorConfig.isSystemAsleep = true
-            if !wasPaused {
-                self.pauseForSleepOnMonitorQueue()
-            }
+            self?.applySleepLifecycleEventOnMonitorQueue(.systemWillSleep)
         }
     }
 
     @objc private func handleDisplaySleep() {
         monitorQueue.async { [weak self] in
-            guard let self else { return }
-            let wasPaused = self.monitorConfig.isPausedForSleep
-            self.monitorConfig.isDisplayAsleep = true
-            if !wasPaused {
-                self.pauseForSleepOnMonitorQueue()
-            }
+            self?.applySleepLifecycleEventOnMonitorQueue(.displayDidSleep)
         }
     }
 
     @objc private func handleSystemWake() {
         let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
         monitorQueue.async { [weak self] in
-            guard let self else { return }
-            let wasPaused = self.monitorConfig.isPausedForSleep
-            self.monitorConfig.isSystemAsleep = false
-            // Stay paused during Dark Wake (Power Nap) even if screensDidSleepNotification was missed before sleep,
-            // while still waking properly in clamshell mode with an awake external display.
-            if let allDisplaysAsleep {
-                self.monitorConfig.isDisplayAsleep = allDisplaysAsleep
-            }
-            if wasPaused && !self.monitorConfig.isPausedForSleep {
-                self.resumeFromSleepOnMonitorQueue()
-            } else if !wasPaused && self.monitorConfig.isPausedForSleep {
-                self.pauseForSleepOnMonitorQueue()
-            }
+            self?.applySleepLifecycleEventOnMonitorQueue(.systemDidWake(allDisplaysAsleep: allDisplaysAsleep))
         }
     }
 
     @objc private func handleDisplayWake() {
         monitorQueue.async { [weak self] in
-            guard let self else { return }
-            let wasPaused = self.monitorConfig.isPausedForSleep
-            self.monitorConfig.isDisplayAsleep = false
-            self.monitorConfig.isSystemAsleep = false
-            if wasPaused && !self.monitorConfig.isPausedForSleep {
-                self.resumeFromSleepOnMonitorQueue()
-            }
+            self?.applySleepLifecycleEventOnMonitorQueue(.displayDidWake)
         }
     }
 
     @objc private func handleScreenParametersChanged() {
         let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
         monitorQueue.async { [weak self] in
-            guard let self, self.monitorConfig.isDisplayAsleep, !self.monitorConfig.isSystemAsleep else { return }
-            if allDisplaysAsleep == false {
-                self.monitorConfig.isDisplayAsleep = false
-                self.resumeFromSleepOnMonitorQueue()
-            }
+            self?.applySleepLifecycleEventOnMonitorQueue(.screenParametersChanged(allDisplaysAsleep: allDisplaysAsleep))
         }
     }
 

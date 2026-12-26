@@ -14,7 +14,8 @@ export CLANG_MODULE_CACHE_PATH="$BUILD_DIR/ModuleCache"
 export SWIFT_MODULECACHE_PATH="$BUILD_DIR/ModuleCache"
 
 echo "==> Generating AppIcon.icns..."
-swift -module-cache-path "$BUILD_DIR/ModuleCache" "$ROOT_DIR/scripts/generate_icon.swift" "$ICNS_PATH"
+swiftc -O -module-cache-path "$BUILD_DIR/ModuleCache" "$ROOT_DIR/scripts/generate_icon.swift" -o "$BUILD_DIR/generate-icon"
+"$BUILD_DIR/generate-icon" "$ICNS_PATH"
 
 echo "==> Compiling $APP_NAME (Swift release build)..."
 swiftc \
@@ -27,6 +28,7 @@ swiftc \
     -framework SystemConfiguration \
     -framework ServiceManagement \
     "$ROOT_DIR/Sources/NetworkMonitor.swift" \
+    "$ROOT_DIR/Sources/SleepLifecycleState.swift" \
     "$ROOT_DIR/Sources/SpeedFormatter.swift" \
     "$ROOT_DIR/Sources/SettingsStore.swift" \
     "$ROOT_DIR/Sources/StatusBarRenderer.swift" \

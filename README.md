@@ -43,6 +43,7 @@ Wave uses Swift and AppKit, with no third-party dependencies. Command Line Tools
 ```sh
 ./scripts/test.sh       # Run regression tests
 ./scripts/build_dmg.sh  # Rebuild the app and create the DMG
+./scripts/generate_hero.sh --with-icon  # Regenerate and check the app icon and GitHub images
 ```
 
 Wave checks GitHub Releases for updates shortly after launch and periodically thereafter. Preferences and update state are stored in `UserDefaults`.

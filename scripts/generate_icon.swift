@@ -9,135 +9,110 @@ guard CommandLine.arguments.count >= 2 else {
 let outputIcnsPath = CommandLine.arguments[1]
 let outputPngPath: String? = CommandLine.arguments.count >= 3 ? CommandLine.arguments[2] : nil
 
-func renderIcon(pixelSize: Int) -> Data? {
-    let width = pixelSize
-    let height = pixelSize
-    guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: width,
-        pixelsHigh: height,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    ) else { return nil }
+typealias RGB = SIMD3<Double>
+typealias Point = SIMD2<Double>
+let white = RGB(repeating: 255)
+func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
+func mix(_ a: RGB, _ b: RGB, _ t: Double) -> RGB { a + (b - a) * clamp(t) }
+func bell(_ x: Double) -> Double { exp(-x * x) }
+func dot(_ a: Point, _ b: Point) -> Double { a.x * b.x + a.y * b.y }
+// Original Wave proportions in top-down card coordinates.
+let span = 0.81
+let radius = 0.068 / 2
+func wave(_ t: Double, _ upper: Bool) -> Point {
+    let phase = upper ? 0.15 : 0.95
+    let amplitude = 0.12 * (0.45 + 0.55 * sin(t * .pi))
+    return Point(0.14 + 0.72 * t, (upper ? 0.39 : 0.62) - sin(2 * .pi * t + phase) * amplitude)
+}
 
-    guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = nsCtx
-    let ctx = nsCtx.cgContext
-    let s = CGFloat(pixelSize)
-
-    // macOS icon safe inset (~10% padding)
-    let inset = s * 0.095
-    let cardRect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let cornerRadius = cardRect.width * 0.225
-
-    // Subtle drop shadow
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -s * 0.015),
-        blur: s * 0.03,
-        color: CGColor(red: 0, green: 0.05, blue: 0.15, alpha: 0.30)
-    )
-    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-    ctx.addPath(cardPath)
-    ctx.setFillColor(CGColor(red: 0.06, green: 0.32, blue: 0.78, alpha: 1.0))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Clip to rounded icon card
-    ctx.saveGState()
-    ctx.addPath(cardPath)
-    ctx.clip()
-
-    // Deep ocean-to-cyan gradient background
-    let colors = [
-        CGColor(red: 0.04, green: 0.14, blue: 0.36, alpha: 1.0),
-        CGColor(red: 0.06, green: 0.40, blue: 0.82, alpha: 1.0),
-        CGColor(red: 0.12, green: 0.72, blue: 0.92, alpha: 1.0)
-    ] as CFArray
-    let locations: [CGFloat] = [0.0, 0.55, 1.0]
-    if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
-        ctx.drawLinearGradient(
-            gradient,
-            start: CGPoint(x: cardRect.minX, y: cardRect.minY),
-            end: CGPoint(x: cardRect.maxX, y: cardRect.maxY),
-            options: []
-        )
-    }
-
-    // Soft top-left highlight glow
-    let glowColors = [
-        CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.22),
-        CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.0)
-    ] as CFArray
-    if let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0.0, 1.0]) {
-        ctx.drawRadialGradient(
-            glow,
-            startCenter: CGPoint(x: cardRect.minX + cardRect.width * 0.28, y: cardRect.maxY - cardRect.height * 0.20),
-            startRadius: 0,
-            endCenter: CGPoint(x: cardRect.minX + cardRect.width * 0.28, y: cardRect.maxY - cardRect.height * 0.20),
-            endRadius: cardRect.width * 0.65,
-            options: []
-        )
-    }
-
-    // Draw two clean flowing wave curves representing upload & download
-    func strokeWave(yCenter: CGFloat, amplitude: CGFloat, phase: CGFloat, lineWidth: CGFloat, alpha: CGFloat) {
-        let path = CGMutablePath()
-        let startX = cardRect.minX + cardRect.width * 0.14
-        let endX = cardRect.maxX - cardRect.width * 0.14
-        let steps = 120
-
-        for i in 0...steps {
-            let t = CGFloat(i) / CGFloat(steps)
-            let x = startX + (endX - startX) * t
-            // Smooth envelope at ends so waves taper gracefully
-            let envelope = sin(t * .pi)
-            let y = yCenter + sin(t * .pi * 2.0 + phase) * amplitude * (0.45 + 0.55 * envelope)
-            if i == 0 {
-                path.move(to: CGPoint(x: x, y: y))
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
+// Closest point on the stroke gives a continuous glass normal, including round caps.
+func field(_ upper: Bool, _ n: Int) -> [Point] {
+    var vectors = Array(repeating: Point(2, 2), count: n * n)
+    let scale = Double(n) * span
+    let steps = max(120, n / 4)
+    var a = wave(0, upper)
+    for i in 1...steps {
+        let b = wave(Double(i) / Double(steps), upper)
+        let v = b - a
+        let inv = 1 / dot(v, v)
+        func pixel(_ x: Double) -> Int { min(n - 1, max(0, Int((x - 0.5) * scale + Double(n) / 2))) }
+        let reach = radius * 3
+        for y in pixel(a.y - reach)...pixel(a.y + reach) {
+            for x in pixel(a.x - reach)...pixel(b.x + reach) {
+                let p = (Point(Double(x), Double(y)) + (0.5 - Double(n) / 2)) / scale + 0.5
+                let delta = p - a - v * clamp(dot(p - a, v) * inv)
+                let k = y * n + x
+                if dot(delta, delta) < dot(vectors[k], vectors[k]) { vectors[k] = delta }
             }
         }
-
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: alpha))
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
-        ctx.restoreGState()
+        a = b
     }
+    return vectors
+}
 
-    // Upper wave (lighter, representing upload)
-    strokeWave(
-        yCenter: cardRect.midY + cardRect.height * 0.11,
-        amplitude: cardRect.height * 0.12,
-        phase: 0.15,
-        lineWidth: cardRect.width * 0.068,
-        alpha: 0.96
-    )
-
-    // Lower wave (slightly softer, representing download)
-    strokeWave(
-        yCenter: cardRect.midY - cardRect.height * 0.12,
-        amplitude: cardRect.height * 0.12,
-        phase: 0.95,
-        lineWidth: cardRect.width * 0.068,
-        alpha: 0.72
-    )
-
-    ctx.restoreGState()
-    NSGraphicsContext.restoreGraphicsState()
-
-    return rep.representation(using: .png, properties: [:])
+func renderIcon(pixelSize size: Int) -> Data? {
+    // Supersample the subpixel rim. Small Dock sizes get more diffuse white.
+    let factor = size < 256 ? 4 : 2
+    let n = size * factor
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
+    let bytes = bitmap.bitmapData!
+    let scale = Double(n) * span
+    let small = clamp(96 / Double(size))
+    let top = field(true, n)
+    let bottom = field(false, n)
+    func sample(_ i: Int, _ j: Int) -> SIMD4<Double> {
+        let x = (Double(i) + 0.5 - Double(n) / 2) / scale + 0.5
+        let y = (Double(j) + 0.5 - Double(n) / 2) / scale + 0.5
+        let corner = 0.225
+        let inner = 0.5 - corner
+        let u = abs(x - 0.5) - inner
+        let v = abs(y - 0.5) - inner
+        let d = corner - hypot(max(0, u), max(0, v)) - min(max(u, v), 0)
+        let mask = clamp(d * scale + 0.5)
+        let shadow = 0.22 * bell(max(0, -d - (y - 0.5) * radius) / radius)
+        // Deep blue to sky blue sampled from the concept, softened at top left.
+        let t = (1 - y + x) * 0.5
+        var c = mix(RGB(9, 46, 147), RGB(34, 126, 211), t * 2)
+        c = mix(c, RGB(64, 190, 237), t * 2 - 1)
+        c = mix(c, white, 0.27 * bell((x - 0.13) / 0.62) * bell(y / 0.54))
+        let light = clamp(1 - (x + y) / 2)
+        c = mix(c, white, (0.04 + 0.22 * light * light) * bell(d / radius))
+        c = mix(c, white, (0.10 + 0.51 * light * light) * bell((d - radius / 10) / (radius / 14)))
+        for upper in [true, false] {
+            let k = j * n + i
+            let delta = (upper ? top[k] : bottom[k]) / radius
+            let r = sqrt(dot(delta, delta))
+            if r > 2.9 { continue }
+            let ny = delta.y / max(r, 0.001)
+            let edge = 1 - r
+            // A shallow lens, with a narrow fresnel rim under a top-left softbox.
+            let facing = clamp(0.5 - 0.43 * ny - 0.17 * delta.x)
+            let pale = (upper ? 0.59 : 0.35) + small * 0.11
+            var glass = mix(c, upper ? white : RGB(208, 244, 255), pale)
+            glass = mix(glass, white, 0.13 * r * r + 0.20 * facing * bell((edge - 0.15) / 0.18))
+            glass = mix(glass, RGB(124, 206, 255), 0.11 * (1 - facing) * bell((edge - 0.22) / 0.16))
+            glass = mix(glass, white, (0.34 + 0.55 * facing) * bell((edge - 0.043) / 0.055))
+            c = mix(c, RGB(4, 39, 112), 0.18 * bell((edge + 0.24 * ny) / 0.48))
+            c = mix(c, glass, clamp(edge * radius * scale + 0.5))
+        }
+        let rgb = c * mask + RGB(0, 15, 50) * (shadow * (1 - mask))
+        return SIMD4(rgb.x, rgb.y, rgb.z, 255 * (mask + shadow * (1 - mask)))
+    }
+    for y in 0..<size {
+        for x in 0..<size {
+            var value = SIMD4<Double>.zero
+            for j in 0..<factor {
+                for i in 0..<factor { value += sample(x * factor + i, y * factor + j) }
+            }
+            for channel in 0..<4 {
+                bytes[(y * size + x) * 4 + channel] = UInt8(
+                    clamping: Int((value[channel] / Double(factor * factor)).rounded()))
+            }
+        }
+    }
+    return bitmap.representation(using: .png, properties: [:])
 }
 
 let specs: [(osType: String, size: Int)] = [
@@ -150,7 +125,7 @@ let specs: [(osType: String, size: Int)] = [
     ("ic08", 256),
     ("ic14", 512),
     ("ic09", 512),
-    ("ic10", 1024)
+    ("ic10", 1024),
 ]
 
 var body = Data()

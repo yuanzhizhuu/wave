@@ -155,10 +155,36 @@ enum WavePalette {
     }
 }
 
+/// Contiguous active curve run (`>= 1 KB/s`) shared as the single source of truth between
+/// stroke/fill rendering and continuous hover scrubbing.
+struct SparklineActiveRun: Equatable {
+    /// Continuous segment-space span `[startPosition, endPosition] ⊆ [startIndex, count - 1]`.
+    let startPosition: Double
+    let endPosition: Double
+    /// Peak height (pt) in reference scale across this contiguous run.
+    let peakHeightPt: Double
+
+    /// Minimum recognizable stroke geometry derived directly from `waveLineWidth` (`1.2 pt`):
+    /// visible when horizontal span >= `2 × waveLineWidth` (`2.4 pt`, strictly wider than both round caps combined)
+    /// OR peak height >= `1 × waveLineWidth` (`1.2 pt`, clearly lifted off the baseline).
+    func isVisible(stepX: Double, heightScale: Double, minStrokeWidth: Double) -> Bool {
+        let horizontalSpan = (endPosition - startPosition) * stepX
+        let scaledPeakHeight = peakHeightPt * heightScale
+        return horizontalSpan >= minStrokeWidth * 2.0 || scaledPeakHeight >= minStrokeWidth
+    }
+
+    func contains(position: Double) -> Bool {
+        position >= startPosition - 1e-6 && position <= endPosition + 1e-6
+    }
+}
+
 /// Single source of truth for continuous silky hover scrubbing:
 /// evaluates the exact Fritsch-Carlson monotone cubic Hermite curve at continuous `x` so the vertical hairline,
 /// right-side dim split, anchor dots, and top speed readout glide smoothly in 100% lockstep without `0 KB/s` / active-dot mismatches.
 struct SparklineScrubSample: Equatable {
+    /// Shared wave stroke width (`1.2 pt`), also serving as the geometric minimum visibility bound for degenerate isolated specks.
+    static let waveLineWidth: CGFloat = 1.2
+
     let x: CGFloat
     let nearestIndex: Int
     let uploadBytesPerSec: Double
@@ -169,30 +195,33 @@ struct SparklineScrubSample: Equatable {
     let downloadHeightPt: Double
     let dimsRightSide: Bool
 
-    /// Computes Fritsch-Carlson monotone cubic Hermite slopes for uniformly spaced values (`dx = 1`),
+    /// Computes Fritsch-Carlson monotone cubic Hermite slopes for uniformly spaced values (`dx = 1`)
+    /// starting at `startIndex` (leaving unrecorded left-padding slopes at `0`),
     /// guaranteeing zero overshoot and bit-for-bit parity between rendered Bézier curves and hover evaluation.
-    static func computeMonotoneUnitSlopes(values: [Double]) -> [Double] {
+    static func computeMonotoneUnitSlopes(values: [Double], startIndex: Int = 0) -> [Double] {
         let n = values.count
-        guard n >= 2 else { return Array(repeating: 0, count: n) }
+        let start = max(0, startIndex)
+        var slopes = [Double](repeating: 0, count: n)
+        guard n - start >= 2 else { return slopes }
 
         var deltas = [Double](repeating: 0, count: n - 1)
-        var slopes = [Double](repeating: 0, count: n)
-
-        for i in 0..<(n - 1) {
+        for i in start..<(n - 1) {
             deltas[i] = values[i + 1] - values[i]
         }
 
-        slopes[0] = deltas[0]
+        slopes[start] = deltas[start]
         slopes[n - 1] = deltas[n - 2]
-        for i in 1..<(n - 1) {
-            if deltas[i - 1] * deltas[i] <= 0 {
-                slopes[i] = 0
-            } else {
-                slopes[i] = (deltas[i - 1] + deltas[i]) * 0.5
+        if start + 1 < n - 1 {
+            for i in (start + 1)..<(n - 1) {
+                if deltas[i - 1] * deltas[i] <= 0 {
+                    slopes[i] = 0
+                } else {
+                    slopes[i] = (deltas[i - 1] + deltas[i]) * 0.5
+                }
             }
         }
 
-        for i in 0..<(n - 1) {
+        for i in start..<(n - 1) {
             if abs(deltas[i]) < 1e-9 {
                 slopes[i] = 0
                 slopes[i + 1] = 0
@@ -230,14 +259,109 @@ struct SparklineScrubSample: Equatable {
         if y0 == y1 && unitSlopes[i] == 0 && unitSlopes[i + 1] == 0 {
             return y0
         }
+        return evaluateSegmentHeight(h0: y0, h1: y1, m0: unitSlopes[i], m1: unitSlopes[i + 1], t: t)
+    }
 
+    private static func evaluateSegmentHeight(h0: Double, h1: Double, m0: Double, m1: Double, t: Double) -> Double {
         let t2 = t * t
         let t3 = t2 * t
         let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
         let h10 = t3 - 2.0 * t2 + t
         let h01 = -2.0 * t3 + 3.0 * t2
         let h11 = t3 - t2
-        return max(0.0, h00 * y0 + h10 * unitSlopes[i] + h01 * y1 + h11 * unitSlopes[i + 1])
+        return max(0.0, h00 * h0 + h10 * m0 + h01 * h1 + h11 * m1)
+    }
+
+    /// Returns the active sub-interval `(start, end) ⊆ [0, 1]` of a monotone cubic segment where height
+    /// meets `WaveSparklineScale.minActiveHeightPt` (`1 KB/s`), or `nil` when entirely idle.
+    static func activeStrokeRange(h0: Double, h1: Double, m0: Double, m1: Double) -> (start: Double, end: Double)? {
+        let threshold = WaveSparklineScale.minActiveHeightPt
+        let active0 = h0 >= threshold - 1e-9
+        let active1 = h1 >= threshold - 1e-9
+        if active0 && active1 { return (0.0, 1.0) }
+        if !active0 && !active1 { return nil }
+
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<18 {
+            let mid = 0.5 * (lo + hi)
+            let midActive = evaluateSegmentHeight(h0: h0, h1: h1, m0: m0, m1: m1, t: mid) >= threshold
+            if midActive == active0 { lo = mid } else { hi = mid }
+        }
+        let split = 0.5 * (lo + hi)
+        return active0 ? (0.0, split) : (split, 1.0)
+    }
+
+    /// Collects all visible contiguous active runs (`>= 1 KB/s`) across recorded segments (`>= 2` recorded points),
+    /// filtering out degenerate specks narrower than `2 × minStrokeWidth` AND shorter than `1 × minStrokeWidth`.
+    static func computeActiveRuns(
+        heightsPt: [Double],
+        unitSlopes: [Double],
+        startIndex: Int,
+        stepX: Double,
+        heightScale: Double = 1.0,
+        minStrokeWidth: Double = Double(waveLineWidth)
+    ) -> [SparklineActiveRun] {
+        let n = heightsPt.count
+        // A waveform requires at least two recorded samples to form a segment (0 or 1 sample stays on clean baselines).
+        guard n >= 2, unitSlopes.count == n, startIndex >= 0, n - startIndex >= 2 else {
+            return []
+        }
+
+        var runs: [SparklineActiveRun] = []
+        var currentStart: Double?
+        var currentEnd: Double = 0
+        var currentPeak: Double = 0
+
+        func flushRun() {
+            guard let start = currentStart else { return }
+            let run = SparklineActiveRun(
+                startPosition: start,
+                endPosition: currentEnd,
+                peakHeightPt: currentPeak
+            )
+            if run.isVisible(stepX: stepX, heightScale: heightScale, minStrokeWidth: minStrokeWidth) {
+                runs.append(run)
+            }
+            currentStart = nil
+            currentPeak = 0
+        }
+
+        for i in startIndex..<(n - 1) {
+            guard let active = activeStrokeRange(
+                h0: heightsPt[i],
+                h1: heightsPt[i + 1],
+                m0: unitSlopes[i],
+                m1: unitSlopes[i + 1]
+            ) else {
+                flushRun()
+                continue
+            }
+
+            let absStart = Double(i) + active.start
+            let absEnd = Double(i) + active.end
+            // Fritsch-Carlson monotone cubics have zero overshoot, so segment peak is exact max(h0, h1).
+            let segPeak = max(heightsPt[i], heightsPt[i + 1])
+
+            if currentStart == nil {
+                currentStart = absStart
+                currentEnd = absEnd
+                currentPeak = segPeak
+            } else if absStart <= currentEnd + 1e-6 {
+                currentEnd = max(currentEnd, absEnd)
+                currentPeak = max(currentPeak, segPeak)
+            } else {
+                flushRun()
+                currentStart = absStart
+                currentEnd = absEnd
+                currentPeak = segPeak
+            }
+
+            if active.end < 1.0 - 1e-9 {
+                flushRun()
+            }
+        }
+        flushRun()
+        return runs
     }
 
     static func resolve(
@@ -247,38 +371,50 @@ struct SparklineScrubSample: Equatable {
         points: [SpeedHistoryPoint],
         uploadHeightsPt: [Double],
         uploadUnitSlopes: [Double],
+        uploadActiveRuns: [SparklineActiveRun],
         downloadHeightsPt: [Double],
-        downloadUnitSlopes: [Double]
+        downloadUnitSlopes: [Double],
+        downloadActiveRuns: [SparklineActiveRun]
     ) -> SparklineScrubSample? {
         guard points.count >= 2 else { return nil }
+        guard let firstRecordedIdx = points.firstIndex(where: \.isRecorded) else { return nil }
         let clampedX = min(plotRight, max(plotLeft, localX))
         let span = max(1.0, plotRight - plotLeft)
         let position = Double((clampedX - plotLeft) / span) * Double(points.count - 1)
-        let nearestIdx = min(points.count - 1, max(0, Int(position.rounded())))
+        guard position >= Double(firstRecordedIdx) - 1e-6 else { return nil }
+        let effectivePosition = max(Double(firstRecordedIdx), position)
+        let nearestIdx = min(points.count - 1, max(firstRecordedIdx, Int(effectivePosition.rounded())))
         guard points[nearestIdx].isRecorded else { return nil }
 
-        let i = min(points.count - 2, max(0, Int(floor(position))))
-        let t = min(1.0, max(0.0, position - Double(i)))
+        let i = min(points.count - 2, max(0, Int(floor(effectivePosition))))
+        let t = min(1.0, max(0.0, effectivePosition - Double(i)))
 
-        let rawUpH = uploadHeightsPt.count == points.count
-            ? evaluateHeight(values: uploadHeightsPt, unitSlopes: uploadUnitSlopes, atSegmentPosition: position)
+        let upInVisibleRun = uploadActiveRuns.contains { $0.contains(position: effectivePosition) }
+        let downInVisibleRun = downloadActiveRuns.contains { $0.contains(position: effectivePosition) }
+
+        let rawUpH = (upInVisibleRun && uploadHeightsPt.count == points.count)
+            ? evaluateHeight(values: uploadHeightsPt, unitSlopes: uploadUnitSlopes, atSegmentPosition: effectivePosition)
             : 0
-        let rawDownH = downloadHeightsPt.count == points.count
-            ? evaluateHeight(values: downloadHeightsPt, unitSlopes: downloadUnitSlopes, atSegmentPosition: position)
+        let rawDownH = (downInVisibleRun && downloadHeightsPt.count == points.count)
+            ? evaluateHeight(values: downloadHeightsPt, unitSlopes: downloadUnitSlopes, atSegmentPosition: effectivePosition)
             : 0
 
-        let upRate = WaveSparklineScale.evaluatedRate(
-            heightPt: rawUpH,
-            leftRate: points[i].uploadBytesPerSec,
-            rightRate: points[i + 1].uploadBytesPerSec,
-            t: t
-        )
-        let downRate = WaveSparklineScale.evaluatedRate(
-            heightPt: rawDownH,
-            leftRate: points[i].downloadBytesPerSec,
-            rightRate: points[i + 1].downloadBytesPerSec,
-            t: t
-        )
+        let upRate = upInVisibleRun
+            ? WaveSparklineScale.evaluatedRate(
+                heightPt: rawUpH,
+                leftRate: points[i].uploadBytesPerSec,
+                rightRate: points[i + 1].uploadBytesPerSec,
+                t: t
+            )
+            : 0
+        let downRate = downInVisibleRun
+            ? WaveSparklineScale.evaluatedRate(
+                heightPt: rawDownH,
+                leftRate: points[i].downloadBytesPerSec,
+                rightRate: points[i + 1].downloadBytesPerSec,
+                t: t
+            )
+            : 0
 
         let upActive = SpeedFormatter.isActiveRate(upRate)
         let downActive = SpeedFormatter.isActiveRate(downRate)
@@ -301,17 +437,25 @@ struct SparklineScrubSample: Equatable {
         plotRight: CGFloat,
         points: [SpeedHistoryPoint]
     ) -> SparklineScrubSample? {
-        let upH = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
-        let downH = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
+        guard points.count >= 2, let firstRecordedIdx = points.firstIndex(where: \.isRecorded) else { return nil }
+        let stepX = Double(max(1.0, plotRight - plotLeft)) / Double(points.count - 1)
+        let upH = points.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) : 0 }
+        let upSlopes = computeMonotoneUnitSlopes(values: upH, startIndex: firstRecordedIdx)
+        let upRuns = computeActiveRuns(heightsPt: upH, unitSlopes: upSlopes, startIndex: firstRecordedIdx, stepX: stepX)
+        let downH = points.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
+        let downSlopes = computeMonotoneUnitSlopes(values: downH, startIndex: firstRecordedIdx)
+        let downRuns = computeActiveRuns(heightsPt: downH, unitSlopes: downSlopes, startIndex: firstRecordedIdx, stepX: stepX)
         return resolve(
             atX: localX,
             plotLeft: plotLeft,
             plotRight: plotRight,
             points: points,
             uploadHeightsPt: upH,
-            uploadUnitSlopes: computeMonotoneUnitSlopes(values: upH),
+            uploadUnitSlopes: upSlopes,
+            uploadActiveRuns: upRuns,
             downloadHeightsPt: downH,
-            downloadUnitSlopes: computeMonotoneUnitSlopes(values: downH)
+            downloadUnitSlopes: downSlopes,
+            downloadActiveRuns: downRuns
         )
     }
 }
@@ -585,7 +729,7 @@ private final class WaveSparklineView: NSView {
     static let plotVerticalInset: CGFloat = 5.0
     static let centerAxisGap: CGFloat = 8.0
 
-    private static let waveLineWidth: CGFloat = 1.2
+    private static let waveLineWidth: CGFloat = SparklineScrubSample.waveLineWidth
     private static let axisLineWidth: CGFloat = 0.5
     private static let axisAlpha: CGFloat = 0.09
     private static let fillMaxAlpha: CGFloat = 0.24
@@ -596,11 +740,15 @@ private final class WaveSparklineView: NSView {
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
     private var points: [SpeedHistoryPoint] = []
-    /// Cached per-channel heights and unit-spaced monotone slopes updated only when `points` changes (O(1) during silky scrubbing).
+    /// First recorded sample index (single source of truth shared between slope calculation, path rendering, and scrubbing).
+    private var cachedFirstRecordedIndex: Int?
+    /// Cached per-channel heights, unit-spaced monotone slopes, and visible active runs updated only when `points` or bounds change.
     private var cachedUploadHeightsPt: [Double] = []
     private var cachedUploadUnitSlopes: [Double] = []
+    private var cachedUploadActiveRuns: [SparklineActiveRun] = []
     private var cachedDownloadHeightsPt: [Double] = []
     private var cachedDownloadUnitSlopes: [Double] = []
+    private var cachedDownloadActiveRuns: [SparklineActiveRun] = []
     private var cachedHasUploadActivity = false
     private var cachedHasDownloadActivity = false
     /// Latest live samples buffered while the user is actively scrubbing a non-idle waveform.
@@ -627,31 +775,91 @@ private final class WaveSparklineView: NSView {
         return (left, right)
     }
 
-    private func rebuildCurveCache() {
-        var hasUp = false
-        var hasDown = false
-        for p in points {
-            if SpeedFormatter.isActiveRate(p.uploadBytesPerSec) { hasUp = true }
-            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) { hasDown = true }
-        }
-        cachedHasUploadActivity = hasUp
-        cachedHasDownloadActivity = hasDown
+    private var currentPlotGeometry: (stepX: Double, heightScale: Double) {
+        let (plotLeft, plotRight) = plotHorizontalSpan
+        let stepX = points.count >= 2
+            ? Double(max(1.0, plotRight - plotLeft)) / Double(points.count - 1)
+            : 4.0
+        let plotHeight = max(Self.centerAxisGap + 12.0, bounds.height - Self.plotVerticalInset * 2.0)
+        let channelHeight = (plotHeight - Self.centerAxisGap) * 0.5
+        let heightScale = Double(channelHeight) / WaveSparklineScale.referenceHalfHeight
+        return (stepX, heightScale)
+    }
 
-        if hasUp {
-            cachedUploadHeightsPt = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) }
-            cachedUploadUnitSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: cachedUploadHeightsPt)
+    override func setFrameSize(_ newSize: NSSize) {
+        let sizeChanged = (newSize != frame.size)
+        super.setFrameSize(newSize)
+        if sizeChanged && !points.isEmpty {
+            rebuildCurveCache()
+        }
+    }
+
+    private func rebuildCurveCache() {
+        let firstRecorded = points.firstIndex(where: \.isRecorded)
+        cachedFirstRecordedIndex = firstRecorded
+
+        guard let startIdx = firstRecorded else {
+            cachedHasUploadActivity = false
+            cachedHasDownloadActivity = false
+            cachedUploadHeightsPt = []
+            cachedUploadUnitSlopes = []
+            cachedUploadActiveRuns = []
+            cachedDownloadHeightsPt = []
+            cachedDownloadUnitSlopes = []
+            cachedDownloadActiveRuns = []
+            return
+        }
+
+        var rawHasUp = false
+        var rawHasDown = false
+        for i in startIdx..<points.count {
+            let p = points[i]
+            if SpeedFormatter.isActiveRate(p.uploadBytesPerSec) { rawHasUp = true }
+            if SpeedFormatter.isActiveRate(p.downloadBytesPerSec) { rawHasDown = true }
+        }
+
+        let (stepX, heightScale) = currentPlotGeometry
+
+        if rawHasUp {
+            let heights = points.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.uploadBytesPerSec) : 0 }
+            let slopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: heights, startIndex: startIdx)
+            let runs = SparklineScrubSample.computeActiveRuns(
+                heightsPt: heights,
+                unitSlopes: slopes,
+                startIndex: startIdx,
+                stepX: stepX,
+                heightScale: heightScale
+            )
+            cachedUploadHeightsPt = runs.isEmpty ? [] : heights
+            cachedUploadUnitSlopes = runs.isEmpty ? [] : slopes
+            cachedUploadActiveRuns = runs
         } else {
             cachedUploadHeightsPt = []
             cachedUploadUnitSlopes = []
+            cachedUploadActiveRuns = []
         }
 
-        if hasDown {
-            cachedDownloadHeightsPt = points.map { WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) }
-            cachedDownloadUnitSlopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: cachedDownloadHeightsPt)
+        if rawHasDown {
+            let heights = points.map { $0.isRecorded ? WaveSparklineScale.heightPt(forBytesPerSec: $0.downloadBytesPerSec) : 0 }
+            let slopes = SparklineScrubSample.computeMonotoneUnitSlopes(values: heights, startIndex: startIdx)
+            let runs = SparklineScrubSample.computeActiveRuns(
+                heightsPt: heights,
+                unitSlopes: slopes,
+                startIndex: startIdx,
+                stepX: stepX,
+                heightScale: heightScale
+            )
+            cachedDownloadHeightsPt = runs.isEmpty ? [] : heights
+            cachedDownloadUnitSlopes = runs.isEmpty ? [] : slopes
+            cachedDownloadActiveRuns = runs
         } else {
             cachedDownloadHeightsPt = []
             cachedDownloadUnitSlopes = []
+            cachedDownloadActiveRuns = []
         }
+
+        cachedHasUploadActivity = !cachedUploadActiveRuns.isEmpty
+        cachedHasDownloadActivity = !cachedDownloadActiveRuns.isEmpty
     }
 
     func update(points: [SpeedHistoryPoint]) {
@@ -734,7 +942,9 @@ private final class WaveSparklineView: NSView {
         guard xChanged else { return }
 
         hoveredX = clampedX
-        needsDisplay = true
+        if cachedHasUploadActivity || cachedHasDownloadActivity {
+            needsDisplay = true
+        }
         emitScrubState()
     }
 
@@ -773,8 +983,10 @@ private final class WaveSparklineView: NSView {
             points: points,
             uploadHeightsPt: cachedUploadHeightsPt,
             uploadUnitSlopes: cachedUploadUnitSlopes,
+            uploadActiveRuns: cachedUploadActiveRuns,
             downloadHeightsPt: cachedDownloadHeightsPt,
-            downloadUnitSlopes: cachedDownloadUnitSlopes
+            downloadUnitSlopes: cachedDownloadUnitSlopes,
+            downloadActiveRuns: cachedDownloadActiveRuns
         ) else {
             onScrubChange?(SparklineScrubState(
                 isRecorded: false,
@@ -836,7 +1048,9 @@ private final class WaveSparklineView: NSView {
         let hasUploadActivity = cachedHasUploadActivity
         let hasDownloadActivity = cachedHasDownloadActivity
 
-        if (!hasDownloadActivity && !hasUploadActivity) || points.count < 2 {
+        guard let firstRecordedIndex = cachedFirstRecordedIndex,
+              hasDownloadActivity || hasUploadActivity,
+              points.count >= 2 else {
             // Identical twin 0.5 pt baselines and left-only 10% fade when completely idle
             hasDrawnIdleFrame = true
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -878,7 +1092,9 @@ private final class WaveSparklineView: NSView {
             ? buildChannelPaths(
                 coords: uploadCoords,
                 unitSlopes: cachedUploadUnitSlopes,
-                heightsPt: cachedUploadHeightsPt,
+                activeRuns: cachedUploadActiveRuns,
+                startIndex: firstRecordedIndex,
+                axisY: upAxisY,
                 direction: 1.0,
                 heightScale: heightScale
             )
@@ -887,7 +1103,9 @@ private final class WaveSparklineView: NSView {
             ? buildChannelPaths(
                 coords: downloadCoords,
                 unitSlopes: cachedDownloadUnitSlopes,
-                heightsPt: cachedDownloadHeightsPt,
+                activeRuns: cachedDownloadActiveRuns,
+                startIndex: firstRecordedIndex,
+                axisY: downAxisY,
                 direction: -1.0,
                 heightScale: heightScale
             )
@@ -901,8 +1119,10 @@ private final class WaveSparklineView: NSView {
                 points: points,
                 uploadHeightsPt: cachedUploadHeightsPt,
                 uploadUnitSlopes: cachedUploadUnitSlopes,
+                uploadActiveRuns: cachedUploadActiveRuns,
                 downloadHeightsPt: cachedDownloadHeightsPt,
-                downloadUnitSlopes: cachedDownloadUnitSlopes
+                downloadUnitSlopes: cachedDownloadUnitSlopes,
+                downloadActiveRuns: cachedDownloadActiveRuns
             )
         }
         let splitX: CGFloat? = activeScrub.flatMap { $0.dimsRightSide ? $0.x : nil }
@@ -919,9 +1139,8 @@ private final class WaveSparklineView: NSView {
         }
         if let uploadPaths {
             drawMirrorChannel(
-                fillCurvePath: uploadPaths.fill,
+                fillPath: uploadPaths.fill,
                 strokePath: uploadPaths.stroke,
-                coords: uploadCoords,
                 axisY: upAxisY,
                 outerY: upAxisY + channelHeight,
                 color: uploadColor,
@@ -931,9 +1150,8 @@ private final class WaveSparklineView: NSView {
         }
         if let downloadPaths {
             drawMirrorChannel(
-                fillCurvePath: downloadPaths.fill,
+                fillPath: downloadPaths.fill,
                 strokePath: downloadPaths.stroke,
-                coords: downloadCoords,
                 axisY: downAxisY,
                 outerY: downAxisY - channelHeight,
                 color: downloadColor,
@@ -1053,9 +1271,8 @@ private final class WaveSparklineView: NSView {
     /// Renders one half of the mirrored sparkline (`upload` upward or `download` downward)
     /// with a fixed two-stop outward fill (`0% -> 24%`) and uniform-weight stroke skipping consecutive-zero stretches.
     private func drawMirrorChannel(
-        fillCurvePath: CGMutablePath,
+        fillPath: CGMutablePath,
         strokePath: CGMutablePath,
-        coords: [CGPoint],
         axisY: CGFloat,
         outerY: CGFloat,
         color: NSColor,
@@ -1064,8 +1281,7 @@ private final class WaveSparklineView: NSView {
     ) {
         let strokeAlpha: CGFloat = isDark ? 0.92 : 0.88
         drawMirrorWaveFill(
-            curvePath: fillCurvePath,
-            coords: coords,
+            fillPath: fillPath,
             axisY: axisY,
             outerY: outerY,
             color: color,
@@ -1155,57 +1371,103 @@ private final class WaveSparklineView: NSView {
         ctx.restoreGState()
     }
 
-    /// Single-pass monotone cubic Hermite path builder producing both the continuous fill curve
-    /// and the stroke path (lifting the pen across consecutive zero-height stretches while preserving zero entry/exit ramps),
-    /// directly sharing `unitSlopes` with `SparklineScrubSample.evaluateHeight` for bit-for-bit geometric parity.
+    /// Builds synchronized fill and stroke paths exclusively from the cached visible `activeRuns`
+    /// (preserving exact Bézier geometry and soft round caps while omitting degenerate `< 2× width & < 1× height` specks).
     private func buildChannelPaths(
         coords: [CGPoint],
         unitSlopes: [Double],
-        heightsPt: [Double],
+        activeRuns: [SparklineActiveRun],
+        startIndex: Int,
+        axisY: CGFloat,
         direction: CGFloat,
         heightScale: CGFloat
     ) -> (fill: CGMutablePath, stroke: CGMutablePath) {
         let fillPath = CGMutablePath()
         let strokePath = CGMutablePath()
-        guard coords.count >= 2, unitSlopes.count == coords.count, heightsPt.count == coords.count else {
+        guard coords.count >= 2,
+              unitSlopes.count == coords.count,
+              startIndex >= 0,
+              startIndex < coords.count,
+              !activeRuns.isEmpty else {
             return (fillPath, strokePath)
         }
 
-        fillPath.move(to: coords[0])
-        var strokeNeedsMove = true
-        for i in 0..<(coords.count - 1) {
+        func splitCubic(
+            _ p0: CGPoint, _ cp1: CGPoint, _ cp2: CGPoint, _ p1: CGPoint,
+            at t: CGFloat, keepLeft: Bool
+        ) -> (start: CGPoint, cp1: CGPoint, cp2: CGPoint, end: CGPoint) {
+            func lerp(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+                CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+            }
+            let p01 = lerp(p0, cp1), p12 = lerp(cp1, cp2), p23 = lerp(cp2, p1)
+            let p012 = lerp(p01, p12), p123 = lerp(p12, p23), mid = lerp(p012, p123)
+            return keepLeft ? (p0, p01, p012, mid) : (mid, p123, p23, p1)
+        }
+
+        func segmentControls(_ i: Int) -> (p0: CGPoint, cp1: CGPoint, cp2: CGPoint, p1: CGPoint) {
             let p0 = coords[i]
             let p1 = coords[i + 1]
             let dx = (p1.x - p0.x) / 3.0
             let dy0 = direction * CGFloat(unitSlopes[i] / 3.0) * heightScale
             let dy1 = direction * CGFloat(unitSlopes[i + 1] / 3.0) * heightScale
-            let cp1 = CGPoint(x: p0.x + dx, y: p0.y + dy0)
-            let cp2 = CGPoint(x: p1.x - dx, y: p1.y - dy1)
+            return (p0, CGPoint(x: p0.x + dx, y: p0.y + dy0), CGPoint(x: p1.x - dx, y: p1.y - dy1), p1)
+        }
 
-            fillPath.addCurve(to: p1, control1: cp1, control2: cp2)
+        let lastIndex = coords.count - 1
+        for run in activeRuns {
+            let knotStart = max(startIndex, Int(floor(run.startPosition)))
+            let knotEnd = min(lastIndex, Int(ceil(run.endPosition)))
+            guard knotEnd > knotStart else { continue }
 
-            if heightsPt[i] <= 0 && heightsPt[i + 1] <= 0 {
-                strokeNeedsMove = true
-            } else {
-                if strokeNeedsMove {
-                    strokePath.move(to: p0)
-                    strokeNeedsMove = false
+            // Closed fill polygon for this visible run (degenerate runs produce zero fill).
+            fillPath.move(to: coords[knotStart])
+            for i in knotStart..<knotEnd {
+                let c = segmentControls(i)
+                fillPath.addCurve(to: c.p1, control1: c.cp1, control2: c.cp2)
+            }
+            fillPath.addLine(to: CGPoint(x: coords[knotEnd].x, y: axisY))
+            fillPath.addLine(to: CGPoint(x: coords[knotStart].x, y: axisY))
+            fillPath.closeSubpath()
+
+            // Continuous Bézier stroke trimmed cleanly at the run's exact [startPosition, endPosition] crossings.
+            var startedRunStroke = false
+            for i in knotStart..<knotEnd {
+                let segStart = max(0.0, run.startPosition - Double(i))
+                let segEnd = min(1.0, run.endPosition - Double(i))
+                guard segEnd > segStart + 1e-6 else { continue }
+
+                let c = segmentControls(i)
+                let seg: (start: CGPoint, cp1: CGPoint, cp2: CGPoint, end: CGPoint)
+                if segStart <= 1e-6 && segEnd >= 1.0 - 1e-6 {
+                    seg = (c.p0, c.cp1, c.cp2, c.p1)
+                } else if segStart <= 1e-6 {
+                    seg = splitCubic(c.p0, c.cp1, c.cp2, c.p1, at: CGFloat(segEnd), keepLeft: true)
+                } else if segEnd >= 1.0 - 1e-6 {
+                    seg = splitCubic(c.p0, c.cp1, c.cp2, c.p1, at: CGFloat(segStart), keepLeft: false)
+                } else {
+                    let right = splitCubic(c.p0, c.cp1, c.cp2, c.p1, at: CGFloat(segStart), keepLeft: false)
+                    let localEnd = (segEnd - segStart) / (1.0 - segStart)
+                    seg = splitCubic(right.start, right.cp1, right.cp2, right.end, at: CGFloat(localEnd), keepLeft: true)
                 }
-                strokePath.addCurve(to: p1, control1: cp1, control2: cp2)
+
+                if !startedRunStroke {
+                    strokePath.move(to: seg.start)
+                    startedRunStroke = true
+                }
+                strokePath.addCurve(to: seg.end, control1: seg.cp1, control2: seg.cp2)
             }
         }
         return (fillPath, strokePath)
     }
 
     private func drawMirrorWaveFill(
-        curvePath: CGMutablePath,
-        coords: [CGPoint],
+        fillPath: CGMutablePath,
         axisY: CGFloat,
         outerY: CGFloat,
         color: NSColor,
         in ctx: CGContext
     ) {
-        guard let first = coords.first, let last = coords.last else { return }
+        guard !fillPath.isEmpty else { return }
 
         let colors = [
             color.withAlphaComponent(0.0).cgColor,
@@ -1216,11 +1478,6 @@ private final class WaveSparklineView: NSView {
             colors: colors as CFArray,
             locations: [0.0, 1.0]
         ) else { return }
-
-        let fillPath = curvePath.mutableCopy() ?? CGMutablePath()
-        fillPath.addLine(to: CGPoint(x: last.x, y: axisY))
-        fillPath.addLine(to: CGPoint(x: first.x, y: axisY))
-        fillPath.closeSubpath()
 
         ctx.saveGState()
         ctx.addPath(fillPath)

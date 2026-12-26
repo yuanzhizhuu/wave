@@ -147,21 +147,39 @@ final class NetworkMonitor {
         bsdName.hasPrefix("ppp")
     }
 
-    private func handleDynamicStoreChange(changedKeys: [String]) {
-        let knownBSDNames = Set(cachedPhysicalInterfaces.map(\.bsdName))
-        var needsInterfaceRescan = false
-
+    /// Pure predicate deciding whether SCDynamicStore interface address events require a full
+    /// physical interface rescan (new hardware, unplugged interface, or hot-swapped BSD name with a new kernel `if_index`).
+    static func shouldRescanInterfacesForDynamicStoreKeys(
+        _ changedKeys: [String],
+        knownBSDNames: Set<String>,
+        cachedNameToIndex: [String: UInt32],
+        liveIndexLookup: (String) -> UInt32 = { if_nametoindex($0) }
+    ) -> Bool {
         for key in changedKeys {
             // Expected format: "State:/Network/Interface/<bsdName>/IPv4" or ".../IPv6"
             guard key.hasPrefix("State:/Network/Interface/") else { continue }
             let parts = key.split(separator: "/")
             guard parts.count >= 4 else { continue }
             let bsdName = String(parts[3])
-            if !knownBSDNames.contains(bsdName), !Self.isIgnoredVirtualBSDName(bsdName) {
-                needsInterfaceRescan = true
-                break
+            guard !isIgnoredVirtualBSDName(bsdName) else { continue }
+
+            let liveIndex = liveIndexLookup(bsdName)
+            let cachedIndex = cachedNameToIndex[bsdName]
+            if !knownBSDNames.contains(bsdName) ||
+                (liveIndex == 0 ? cachedIndex != nil : cachedIndex != liveIndex) {
+                return true
             }
         }
+        return false
+    }
+
+    private func handleDynamicStoreChange(changedKeys: [String]) {
+        let knownBSDNames = Set(cachedPhysicalInterfaces.map(\.bsdName))
+        let needsInterfaceRescan = Self.shouldRescanInterfacesForDynamicStoreKeys(
+            changedKeys,
+            knownBSDNames: knownBSDNames,
+            cachedNameToIndex: physicalNameToIndex
+        )
 
         if needsInterfaceRescan {
             refreshPhysicalInterfaces()
