@@ -63,13 +63,19 @@ func makeRealisticHistory() -> ([SpeedHistoryPoint], Double, Double) {
     return (buf.chronologicalPoints(), 842.0 * kb, 24.6 * mb)
 }
 
-private func readAppVersion(rootDir: URL) -> String {
+/// Reads the major.minor series (e.g. "2.4") from Info.plist so patch releases
+/// without UI changes do not churn 2 MB hero PNG snapshots in Git history.
+private func readHeroVersionSeries(rootDir: URL) -> String {
     let plistURL = rootDir.appendingPathComponent("Resources/Info.plist")
     guard let data = try? Data(contentsOf: plistURL),
           let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
           let version = dict["CFBundleShortVersionString"] as? String,
           !version.isEmpty else {
-        return "2.4.0"
+        return "2.4"
+    }
+    let parts = version.split(separator: ".")
+    if parts.count >= 2 {
+        return "\(parts[0]).\(parts[1])"
     }
     return version
 }
@@ -383,7 +389,7 @@ struct HeroRenderer {
         let rootDir = URL(fileURLWithPath: CommandLine.arguments.count > 1
             ? CommandLine.arguments[1]
             : FileManager.default.currentDirectoryPath)
-        let appVersion = readAppVersion(rootDir: rootDir)
+        let appVersion = readHeroVersionSeries(rootDir: rootDir)
         let assetsDir = rootDir.appendingPathComponent("assets")
         try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
 
