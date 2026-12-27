@@ -1,39 +1,37 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wave-tests.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
-MODULE_CACHE="$TMP_DIR/ModuleCache"
-TEST_BIN="$TMP_DIR/WaveRegressionTests"
-mkdir -p "$MODULE_CACHE"
+TEST_BIN="$BUILD_DIR/WaveRegressionTests"
 
-export CLANG_MODULE_CACHE_PATH="$MODULE_CACHE"
-export SWIFT_MODULECACHE_PATH="$MODULE_CACHE"
-
-shopt -s nullglob
-TEST_SOURCES=(
-    "$ROOT_DIR"/Sources/Core/*.swift
-    "$ROOT_DIR"/Sources/UI/*.swift
-)
-for src in "$ROOT_DIR"/Sources/App/*.swift; do
-    [[ "$(basename "$src")" == "main.swift" ]] && continue
-    TEST_SOURCES+=("$src")
-done
+echo "==> Validating plist and localization files..."
+plutil -lint \
+    "$ROOT_DIR/Resources/Info.plist" \
+    "$ROOT_DIR/Resources/en.lproj/Localizable.strings" \
+    "$ROOT_DIR/Resources/zh-Hans.lproj/Localizable.strings"
 
 echo "==> Compiling Wave regression tests..."
 swiftc \
     -Onone \
     -module-cache-path "$MODULE_CACHE" \
-    -target arm64-apple-macosx13.0 \
-    -framework Cocoa \
-    -framework Network \
-    -framework SystemConfiguration \
-    -framework ServiceManagement \
-    "${TEST_SOURCES[@]}" \
+    -target "$WAVE_SWIFT_TARGET" \
+    "${WAVE_FRAMEWORKS[@]}" \
+    "${WAVE_TEST_SOURCES[@]}" \
     "$ROOT_DIR/Tests/RegressionTests.swift" \
     -o "$TEST_BIN"
 
 echo "==> Running Wave regression tests..."
 "$TEST_BIN"
+
+echo "==> Running artwork checks..."
+artwork_args=()
+if [[ -f "$ICNS_PATH" ]]; then
+    artwork_args+=(--icon "$ICNS_PATH")
+elif [[ -f "$DIST_DIR/$APP_NAME.app/Contents/Resources/AppIcon.icns" ]]; then
+    artwork_args+=(--icon "$DIST_DIR/$APP_NAME.app/Contents/Resources/AppIcon.icns")
+fi
+if [[ -f "$DIST_DIR/social-preview.png" ]]; then
+    artwork_args+=(--social "$DIST_DIR/social-preview.png")
+fi
+swift -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/Tests/ArtworkTests.swift" "${artwork_args[@]}"

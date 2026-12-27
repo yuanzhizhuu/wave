@@ -1,45 +1,66 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$ROOT_DIR/dist" "$ROOT_DIR/assets"
-CACHE_DIR="$(mktemp -d "$ROOT_DIR/dist/artwork-XXXXXX")"
-trap 'rm -rf "$CACHE_DIR"' EXIT
-MODULE_CACHE="$CACHE_DIR/ModuleCache"
-HERO_BIN="$CACHE_DIR/GenerateHero"
-mkdir -p "$MODULE_CACHE"
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
-export CLANG_MODULE_CACHE_PATH="$MODULE_CACHE"
-export SWIFT_MODULECACHE_PATH="$MODULE_CACHE"
+with_icon=false
+render_hero=true
+render_social=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --with-icon)
+            with_icon=true
+            ;;
+        --with-social)
+            render_social=true
+            ;;
+        --social-only)
+            render_hero=false
+            render_social=true
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--with-icon] [--with-social | --social-only]"
+            exit 0
+            ;;
+        *)
+            echo "error: unknown option: $arg" >&2
+            echo "Usage: $0 [--with-icon] [--with-social | --social-only]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+mkdir -p "$ROOT_DIR/assets" "$DIST_DIR"
+HERO_BIN="$BUILD_DIR/GenerateHero"
 
 checks=(swift -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/Tests/ArtworkTests.swift")
-if [[ "${1:-}" == "--with-icon" ]]; then
-    swiftc -O -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/scripts/generate_icon.swift" -o "$CACHE_DIR/generate-icon"
-    "$CACHE_DIR/generate-icon" "$CACHE_DIR/AppIcon.icns" "$ROOT_DIR/assets/icon.png"
-    checks+=("$CACHE_DIR/AppIcon.icns")
+if [[ "$with_icon" == true ]]; then
+    ensure_app_icon "$ROOT_DIR/assets/icon.png"
+    checks+=(--icon "$ICNS_PATH")
 fi
 
-shopt -s nullglob
-VIEW_SOURCES=(
-    "$ROOT_DIR"/Sources/Core/*.swift
-    "$ROOT_DIR"/Sources/UI/*.swift
-)
+renderer_flags=()
+if [[ "$render_hero" == true ]]; then
+    renderer_flags+=(--hero)
+fi
+if [[ "$render_social" == true ]]; then
+    renderer_flags+=(--social)
+    checks+=(--social "$DIST_DIR/social-preview.png")
+fi
 
-echo "==> Compiling hero preview renderer against real Wave views..."
+echo "==> Compiling artwork renderer against real Wave views..."
 swiftc \
     -O \
     -module-cache-path "$MODULE_CACHE" \
-    -target arm64-apple-macosx13.0 \
-    -framework Cocoa \
-    -framework Network \
-    -framework SystemConfiguration \
-    -framework ServiceManagement \
-    "${VIEW_SOURCES[@]}" \
+    -target "$WAVE_SWIFT_TARGET" \
+    "${WAVE_FRAMEWORKS[@]}" \
+    "${WAVE_CORE_UI_SOURCES[@]}" \
     "$ROOT_DIR/scripts/generate_hero.swift" \
     "$ROOT_DIR/scripts/generate_social_preview.swift" \
     -o "$HERO_BIN"
 
-echo "==> Rendering light and dark previews and social card..."
-"$HERO_BIN" "$ROOT_DIR"
+echo "==> Rendering requested artwork..."
+"$HERO_BIN" "$ROOT_DIR" "${renderer_flags[@]}"
 
 "${checks[@]}"

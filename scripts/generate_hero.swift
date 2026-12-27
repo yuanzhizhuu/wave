@@ -386,23 +386,31 @@ struct HeroRenderer {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
-        let rootDir = URL(fileURLWithPath: CommandLine.arguments.count > 1
-            ? CommandLine.arguments[1]
-            : FileManager.default.currentDirectoryPath)
-        let appVersion = readHeroVersionSeries(rootDir: rootDir)
-        let assetsDir = rootDir.appendingPathComponent("assets")
-        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let args = Array(CommandLine.arguments.dropFirst())
+        let rootPath = args.first(where: { !$0.hasPrefix("--") }) ?? FileManager.default.currentDirectoryPath
+        let flags = Set(args.filter { $0.hasPrefix("--") })
+        let renderHero = flags.isEmpty || flags.contains("--hero")
+        let renderSocial = flags.contains("--social")
 
-        renderShowcase(
-            rootDir: rootDir, isDark: false,
-            outputPath: assetsDir.appendingPathComponent("hero-light.png").path,
-            appVersion: appVersion
-        )
-        renderShowcase(
-            rootDir: rootDir, isDark: true,
-            outputPath: assetsDir.appendingPathComponent("hero-dark.png").path,
-            appVersion: appVersion
-        )
-        try renderSocialPreview(rootDir)
+        let rootDir = URL(fileURLWithPath: rootPath)
+        if renderHero {
+            let appVersion = readHeroVersionSeries(rootDir: rootDir)
+            let assetsDir = rootDir.appendingPathComponent("assets")
+            try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+
+            renderShowcase(
+                rootDir: rootDir, isDark: false,
+                outputPath: assetsDir.appendingPathComponent("hero-light.png").path,
+                appVersion: appVersion
+            )
+            renderShowcase(
+                rootDir: rootDir, isDark: true,
+                outputPath: assetsDir.appendingPathComponent("hero-dark.png").path,
+                appVersion: appVersion
+            )
+        }
+        if renderSocial {
+            try renderSocialPreview(rootDir)
+        }
     }
 }

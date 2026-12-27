@@ -100,11 +100,12 @@ func renderSocialPreview(_ root: URL) throws {
     drawLine(title, left: origin + side * 0.8 + gap, centerY: 440)
     drawLine(caption, left: middle - CTLineGetBoundsWithOptions(caption, .useGlyphPathBounds).width / 2, centerY: 304)
 
-    let assets = root.appendingPathComponent("assets")
+    let dist = root.appendingPathComponent("dist")
+    try FileManager.default.createDirectory(at: dist, withIntermediateDirectories: true)
     guard let png = NSBitmapImageRep(cgImage: canvas.makeImage()!).representation(using: .png, properties: [:]) else {
         fatalError("Could not encode social preview")
     }
-    let url = assets.appendingPathComponent("social-preview.png")
+    let url = dist.appendingPathComponent("social-preview.png")
     try png.write(to: url, options: .atomic)
     print("Generated \(url.path) (\(png.count) bytes)")
 }

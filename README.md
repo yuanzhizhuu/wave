@@ -41,9 +41,9 @@ Wave is ad-hoc signed. If macOS blocks the first launch, you can allow it in Sys
 Wave uses Swift and AppKit, with no third-party dependencies. Command Line Tools with the macOS 27 SDK or later is recommended for source builds (`swiftc`, `codesign`, `diskutil` / `hdiutil`).
 
 ```sh
-./scripts/test.sh       # Run regression tests
+./scripts/test.sh       # Run plist/localization, regression, and artwork checks
 ./scripts/build_dmg.sh  # Rebuild the app and create the DMG
-./scripts/generate_hero.sh --with-icon  # Regenerate and check the app icon and GitHub images
+./scripts/generate_hero.sh --with-icon  # Regenerate and check the app icon and README previews
 ```
 
 Wave checks GitHub Releases for updates shortly after launch and periodically thereafter. Preferences and update state are stored in `UserDefaults`.

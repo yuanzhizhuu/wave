@@ -41,9 +41,9 @@ Wave 采用临时签名。首次打开如被系统拦截，可在「系统设置
 使用 Swift 和 AppKit 编写，无第三方依赖。从源码编译建议使用包含 macOS 27 SDK 或更新版本的命令行工具（`swiftc`、`codesign`、`diskutil` / `hdiutil`）。
 
 ```sh
-./scripts/test.sh       # 运行回归测试
+./scripts/test.sh       # 运行配置/多语言、回归与图片校验
 ./scripts/build_dmg.sh  # 重新编译并生成 DMG
-./scripts/generate_hero.sh --with-icon  # 重新生成并校验应用图标和 GitHub 图片
+./scripts/generate_hero.sh --with-icon  # 重新生成并校验应用图标和 README 预览图
 ```
 
 启动后会静默检查 GitHub Releases 更新，之后按周期复查。偏好与更新状态保存在系统 `UserDefaults` 中。

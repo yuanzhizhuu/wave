@@ -1,40 +1,23 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Wave"
-BUILD_DIR="$ROOT_DIR/build"
-DIST_DIR="$ROOT_DIR/dist"
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
+
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
-ICNS_PATH="$BUILD_DIR/AppIcon.icns"
 
-rm -rf "$BUILD_DIR" "$APP_BUNDLE"
-mkdir -p "$BUILD_DIR/ModuleCache" "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-export CLANG_MODULE_CACHE_PATH="$BUILD_DIR/ModuleCache"
-export SWIFT_MODULECACHE_PATH="$BUILD_DIR/ModuleCache"
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-echo "==> Generating AppIcon.icns..."
-swiftc -O -module-cache-path "$BUILD_DIR/ModuleCache" "$ROOT_DIR/scripts/generate_icon.swift" -o "$BUILD_DIR/generate-icon"
-"$BUILD_DIR/generate-icon" "$ICNS_PATH"
-
-shopt -s nullglob
-APP_SOURCES=(
-    "$ROOT_DIR"/Sources/Core/*.swift
-    "$ROOT_DIR"/Sources/UI/*.swift
-    "$ROOT_DIR"/Sources/App/*.swift
-)
+ensure_app_icon
 
 echo "==> Compiling $APP_NAME (Swift release build)..."
 swiftc \
     -O \
     -whole-module-optimization \
-    -module-cache-path "$BUILD_DIR/ModuleCache" \
-    -target arm64-apple-macosx13.0 \
-    -framework Cocoa \
-    -framework Network \
-    -framework SystemConfiguration \
-    -framework ServiceManagement \
-    "${APP_SOURCES[@]}" \
+    -module-cache-path "$MODULE_CACHE" \
+    -target "$WAVE_SWIFT_TARGET" \
+    "${WAVE_FRAMEWORKS[@]}" \
+    "${WAVE_APP_SOURCES[@]}" \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 echo "==> Assembling $APP_NAME.app..."
@@ -46,7 +29,5 @@ cp -R "$ROOT_DIR/Resources/zh-Hans.lproj" "$APP_BUNDLE/Contents/Resources/"
 echo "==> Ad-hoc signing $APP_NAME.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 touch "$APP_BUNDLE" "$APP_BUNDLE/Contents/Info.plist"
-
-rm -rf "$BUILD_DIR"
 
 echo "==> Build succeeded: $APP_BUNDLE"
