@@ -69,7 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Dedicated utility-QoS serial queue (scheduled on Efficiency Cores on Apple Silicon).
     let monitorQueue = DispatchQueue(label: "com.wave.monitor", qos: .utility)
+    private static let wakeDisplayRecheckDelay: TimeInterval = 1.5
     private var monitorTimer: DispatchSourceTimer?
+    private var wakeDisplayRecheckWorkItem: DispatchWorkItem?
     var monitorConfig: MonitorConfig!
     private var lastRenderedSnapshot: RenderSnapshot?
     private var lastUploadRate: Double = 0
@@ -166,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dailyUpdateTimer?.cancel()
         dailyUpdateTimer = nil
         monitorQueue.sync {
+            cancelWakeDisplayRecheckOnMonitorQueue()
             monitorTimer?.cancel()
             monitorTimer = nil
             monitor.stopPathMonitoring()
@@ -504,7 +507,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func cancelWakeDisplayRecheckOnMonitorQueue() {
+        wakeDisplayRecheckWorkItem?.cancel()
+        wakeDisplayRecheckWorkItem = nil
+    }
+
+    private func scheduleWakeDisplayRecheckOnMonitorQueue() {
+        cancelWakeDisplayRecheckOnMonitorQueue()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.wakeDisplayRecheckWorkItem = nil
+            guard self.monitorConfig.sleepState.needsWakeDisplayRecheck else { return }
+            let allDisplaysAsleep = Self.areAllOnlineDisplaysAsleep()
+            self.applySleepLifecycleEventOnMonitorQueue(.wakeDisplayRecheck(allDisplaysAsleep: allDisplaysAsleep))
+        }
+        wakeDisplayRecheckWorkItem = work
+        monitorQueue.asyncAfter(deadline: .now() + Self.wakeDisplayRecheckDelay, execute: work)
+    }
+
     private func applySleepLifecycleEventOnMonitorQueue(_ event: SleepLifecycleEvent) {
+        if case .systemWillSleep = event {
+            cancelWakeDisplayRecheckOnMonitorQueue()
+        } else if case .displayDidSleep = event {
+            cancelWakeDisplayRecheckOnMonitorQueue()
+        }
+
         switch monitorConfig.sleepState.apply(event) {
         case .pause:
             pauseForSleepOnMonitorQueue()
@@ -512,6 +539,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             resumeFromSleepOnMonitorQueue()
         case .unchanged:
             break
+        }
+
+        if !monitorConfig.sleepState.needsWakeDisplayRecheck {
+            cancelWakeDisplayRecheckOnMonitorQueue()
+        } else if case .systemDidWake = event {
+            scheduleWakeDisplayRecheckOnMonitorQueue()
         }
     }
 

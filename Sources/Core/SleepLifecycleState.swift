@@ -4,6 +4,7 @@ enum SleepLifecycleEvent: Equatable {
     case systemWillSleep
     case displayDidSleep
     case systemDidWake(allDisplaysAsleep: Bool?)
+    case wakeDisplayRecheck(allDisplaysAsleep: Bool?)
     case displayDidWake
     case screenParametersChanged(allDisplaysAsleep: Bool?)
     case menuWillOpen(allDisplaysAsleep: Bool?)
@@ -25,6 +26,12 @@ struct SleepLifecycleState: Equatable {
         isSystemAsleep || isDisplayAsleep
     }
 
+    /// True when the system has woken while displays still appear asleep (genuine Dark Wake or
+    /// transient backlight/external-display handshake lag), warranting one delayed display recheck.
+    var needsWakeDisplayRecheck: Bool {
+        !isSystemAsleep && isDisplayAsleep
+    }
+
     mutating func apply(_ event: SleepLifecycleEvent) -> SleepLifecycleTransition {
         let wasPaused = isPaused
 
@@ -41,6 +48,11 @@ struct SleepLifecycleState: Equatable {
             // while still waking properly in clamshell mode with an awake external display.
             if let allDisplaysAsleep {
                 isDisplayAsleep = allDisplaysAsleep
+            }
+
+        case .wakeDisplayRecheck(let allDisplaysAsleep):
+            if needsWakeDisplayRecheck && allDisplaysAsleep == false {
+                isDisplayAsleep = false
             }
 
         case .displayDidWake:

@@ -1168,6 +1168,36 @@ private func testSleepLifecycleStateMachine() {
     expectEqual(menuRecovery.apply(.systemWillSleep), .pause)
     expectEqual(menuRecovery.apply(.menuWillOpen(allDisplaysAsleep: nil)), .resume, "menu open with unknown display status still recovers")
     expectEqual(menuRecovery.isPaused, false)
+
+    // 9. Post-wake display recheck recovers from transient CGDisplayIsAsleep == true race
+    var wakeRace = SleepLifecycleState()
+    expectEqual(wakeRace.apply(.systemWillSleep), .pause)
+    expectEqual(wakeRace.apply(.systemDidWake(allDisplaysAsleep: true)), .unchanged, "transient asleep display keeps monitoring paused initially")
+    expectEqual(wakeRace.needsWakeDisplayRecheck, true, "system awake with display asleep must request delayed recheck")
+    expectEqual(wakeRace.apply(.wakeDisplayRecheck(allDisplaysAsleep: true)), .unchanged, "genuine Dark Wake stays paused on recheck")
+    expectEqual(wakeRace.apply(.wakeDisplayRecheck(allDisplaysAsleep: nil)), .unchanged, "unknown status on recheck must not falsely resume")
+    expectEqual(wakeRace.apply(.wakeDisplayRecheck(allDisplaysAsleep: false)), .resume, "awake display on delayed recheck must resume")
+    expectEqual(wakeRace.isPaused, false)
+    expectEqual(wakeRace.needsWakeDisplayRecheck, false)
+
+    // 10. Out-of-order displayDidWake -> systemDidWake(true) still requests recheck and recovers
+    var outOfOrder = SleepLifecycleState()
+    expectEqual(outOfOrder.apply(.systemWillSleep), .pause)
+    expectEqual(outOfOrder.apply(.displayDidWake), .resume)
+    expectEqual(outOfOrder.apply(.systemDidWake(allDisplaysAsleep: true)), .pause)
+    expectEqual(outOfOrder.needsWakeDisplayRecheck, true)
+    expectEqual(outOfOrder.apply(.wakeDisplayRecheck(allDisplaysAsleep: false)), .resume)
+    expectEqual(outOfOrder.isPaused, false)
+
+    // 11. Stale wakeDisplayRecheck arriving after system returns to sleep must not resume
+    var resleep = SleepLifecycleState()
+    expectEqual(resleep.apply(.systemWillSleep), .pause)
+    expectEqual(resleep.apply(.systemDidWake(allDisplaysAsleep: true)), .unchanged)
+    expectEqual(resleep.needsWakeDisplayRecheck, true)
+    expectEqual(resleep.apply(.systemWillSleep), .unchanged)
+    expectEqual(resleep.needsWakeDisplayRecheck, false)
+    expectEqual(resleep.apply(.wakeDisplayRecheck(allDisplaysAsleep: false)), .unchanged, "stale recheck must not resume while system is asleep")
+    expectEqual(resleep.isPaused, true)
 }
 
 private func testMenuHeaderViewInteractiveScrubbing() {
